@@ -176,10 +176,42 @@
     extractFieldLabel(container, inputEl) {
       let rawText = '';
       const doc = (inputEl && inputEl.ownerDocument) || document;
-      const closestField = inputEl ? inputEl.closest('.fb-dash-form-element, .jobs-easy-apply-form-element, .artdeco-form-element, fieldset, div[role="group"], div[data-test-form-element]') : null;
+      const closestField = inputEl ? inputEl.closest('.fb-dash-form-element, .jobs-easy-apply-form-element, .artdeco-form-element, fieldset, div[role="radiogroup"], div[role="group"], div[data-test-form-element]') : null;
       const parentContainer = closestField || container || null;
+      const isRadio = inputEl && inputEl.type === 'radio';
 
-      if (inputEl && inputEl.id) {
+      if (isRadio) {
+        // For radio buttons, label[for=id] is ONLY the individual choice ("Yes"/"No"), NOT the question.
+        const grp = (closestField && closestField.matches('fieldset, div[role="radiogroup"], div[role="group"], .fb-dash-form-element, .jobs-easy-apply-form-element, .artdeco-form-element'))
+          ? closestField
+          : parentContainer;
+
+        if (grp && grp.tagName !== 'DIALOG' && grp.getAttribute('data-testid') !== 'dialog' && grp.getAttribute('role') !== 'dialog') {
+          if (grp.getAttribute('aria-label')) {
+            rawText = grp.getAttribute('aria-label');
+          } else if (grp.getAttribute('aria-labelledby')) {
+            const labelIds = grp.getAttribute('aria-labelledby').split(/\s+/).filter(Boolean);
+            const parts = labelIds.map(id => doc.getElementById(id)?.textContent?.trim()).filter(Boolean);
+            if (parts.length > 0) rawText = parts.join(' ');
+          }
+          if (!rawText) {
+            const qEl = grp.querySelector('legend, .fb-dash-form-element__label, .artdeco-form-element__label, [data-test-form-element-label], h2, h3, h4');
+            if (qEl) rawText = qEl.textContent;
+          }
+          if (!rawText) {
+            const nonOptionEl = Array.from(grp.querySelectorAll('p, span, div')).find(el => {
+              if (el.closest('label')) return false;
+              if (el.querySelector('input')) return false;
+              const txt = (el.textContent || '').trim();
+              const lower = txt.toLowerCase();
+              return txt.length > 4 && lower !== 'yes' && lower !== 'no' && !lower.startsWith('select ');
+            });
+            if (nonOptionEl) rawText = nonOptionEl.textContent;
+          }
+        }
+      }
+
+      if (!rawText && !isRadio && inputEl && inputEl.id) {
         try {
           const escaped = this.escapeId(inputEl.id);
           const labelEl = (parentContainer && parentContainer.querySelector(`label[for="${escaped}"]`)) ||
@@ -190,10 +222,10 @@
 
       if (!rawText && closestField) {
         const legendEl = closestField.querySelector('legend, .fb-dash-form-element__label, .artdeco-form-element__label, label');
-        if (legendEl) rawText = legendEl.textContent;
+        if (legendEl && (!isRadio || !legendEl.getAttribute('for'))) rawText = legendEl.textContent;
       }
 
-      if (!rawText && inputEl) {
+      if (!rawText && !isRadio && inputEl) {
         const wrappingLabel = inputEl.closest('label');
         if (wrappingLabel) rawText = wrappingLabel.textContent;
       }
@@ -208,9 +240,9 @@
         }
       }
 
-      if (!rawText && parentContainer && parentContainer.getAttribute('role') !== 'dialog') {
+      if (!rawText && parentContainer && parentContainer.tagName !== 'DIALOG' && parentContainer.getAttribute('data-testid') !== 'dialog' && parentContainer.getAttribute('role') !== 'dialog') {
         const fallbackLabel = parentContainer.querySelector('legend, .fb-dash-form-element__label, .artdeco-form-element__label, label');
-        if (fallbackLabel) rawText = fallbackLabel.textContent;
+        if (fallbackLabel && (!isRadio || !fallbackLabel.getAttribute('for'))) rawText = fallbackLabel.textContent;
       }
 
       if (!rawText && inputEl) {

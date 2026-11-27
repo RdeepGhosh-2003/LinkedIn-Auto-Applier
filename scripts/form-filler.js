@@ -208,24 +208,40 @@
   const FormFiller = {
     getModal(documentRef = document) {
       const doc = documentRef || document;
+
+      // 1. Modern LinkedIn SDUI Easy Apply <dialog> screen wrapper (always resolve outer <dialog> so footer Next/Submit buttons are included!)
+      const sduiEasyApply = doc.querySelector('[data-sdui-screen*="EasyApply"]');
+      if (sduiEasyApply && isVisible(sduiEasyApply)) {
+        return sduiEasyApply.closest('dialog, [data-testid="dialog"], [role="dialog"]') || sduiEasyApply;
+      }
+
+      // 2. Classic Easy Apply containers
       const easyApplyModal = doc.querySelector(
         '.jobs-easy-apply-modal, [data-test-modal-id="easy-apply-modal"], div.jobs-easy-apply-content'
       );
-      if (easyApplyModal) {
-        return easyApplyModal.closest('div.artdeco-modal[role="dialog"], div[role="dialog"]') || easyApplyModal;
+      if (easyApplyModal && isVisible(easyApplyModal)) {
+        return easyApplyModal.closest('dialog, div.artdeco-modal[role="dialog"], div[role="dialog"], [role="dialog"]') || easyApplyModal;
       }
 
-      const dialogs = Array.from(doc.querySelectorAll('div.artdeco-modal[role="dialog"], div[role="dialog"]'));
+      // 3. Any visible native <dialog> or ARIA dialog matching Easy Apply / application content
+      const dialogs = Array.from(doc.querySelectorAll('dialog[data-testid="dialog"], dialog, div.artdeco-modal[role="dialog"], div[role="dialog"], [role="dialog"]'));
       for (const d of dialogs) {
-        if (isVisible(d)) {
-          const hasEasyApplyContent = d.querySelector(
-            '.jobs-easy-apply-content, [data-easy-apply-next-button], .jobs-easy-apply-form-section, .jobs-easy-apply-footer, button[aria-label*="Submit application" i], button[aria-label*="Continue to next step" i]'
-          );
-          if (hasEasyApplyContent) return d;
-          const text = (d.textContent || '').toLowerCase();
-          if (text.includes('easy apply') || text.includes('apply to ') || text.includes('contact info') || text.includes('resume') || text.includes('screening questions')) {
-            return d;
-          }
+        if (!isVisible(d)) continue;
+        const hasEasyApplyContent = d.querySelector(
+          '[data-sdui-screen*="EasyApply"], .jobs-easy-apply-content, [data-easy-apply-next-button], .jobs-easy-apply-form-section, .jobs-easy-apply-footer, button[aria-label*="Submit application" i], button[aria-label*="Continue to next step" i]'
+        );
+        if (hasEasyApplyContent) return d;
+        const text = (d.textContent || '').toLowerCase();
+        if (
+          text.includes('easy apply') ||
+          text.includes('apply to ') ||
+          text.includes('application sent') ||
+          text.includes('application was sent') ||
+          text.includes('contact info') ||
+          text.includes('resume') ||
+          text.includes('screening questions')
+        ) {
+          return d;
         }
       }
       return null;
@@ -262,7 +278,9 @@
       ];
 
       for (const sel of successIndicators) {
-        if (doc.querySelector(sel)) return true;
+        try {
+          if (doc.querySelector(sel)) return true;
+        } catch (_) {}
       }
 
       if (modal) {
@@ -284,8 +302,19 @@
       const doc = documentRef || document;
       const modal = this.getModal(doc);
 
-      // 1. Check for Done / Dismiss buttons on success or application modal without invalid CSS pseudo-selectors
-      const allDialogBtns = Array.from(doc.querySelectorAll('div[role="dialog"] button')).filter(b => isVisible(b));
+      const clickDiscardIfPresent = () => {
+        const confirmBtns = Array.from(doc.querySelectorAll('dialog button, [data-testid="dialog"] button, div[role="dialog"] button, button')).filter(b => isVisible(b));
+        const discardBtn = doc.querySelector('button[data-control-name="discard_application_confirm_btn"], button[data-test-dialog-primary-btn]') ||
+          confirmBtns.find(b => (b.textContent || '').trim().toLowerCase() === 'discard');
+        if (discardBtn) {
+          dispatchReactClick(discardBtn);
+          return true;
+        }
+        return false;
+      };
+
+      // 1. Check for Done / Not now buttons on success dialog first (supporting both <dialog> and div[role="dialog"])
+      const allDialogBtns = Array.from(doc.querySelectorAll('dialog button, [data-testid="dialog"] button, div[role="dialog"] button, [role="dialog"] button')).filter(b => isVisible(b));
       const doneBtn = allDialogBtns.find(b => {
         const t = (b.textContent || '').trim().toLowerCase();
         const aria = (b.getAttribute('aria-label') || '').toLowerCase();
@@ -296,35 +325,31 @@
         return;
       }
 
+      // 2. If "Discard" confirmation dialog is already open, click Discard directly
+      if (clickDiscardIfPresent()) return;
+
+      // 3. Otherwise click Dismiss/Close button on active dialog (supports SDUI data-dialog-dismiss)
       const safeCloseBtn = doc.querySelector(
-        'button[data-control-name="discard_application_confirm_btn"], button[data-test-modal-close-btn], button[aria-label="Dismiss"], button.artdeco-modal__dismiss'
+        'button[data-control-name="discard_application_confirm_btn"], button[data-test-modal-close-btn], button[data-dialog-dismiss], button[aria-label="Dismiss"], button.artdeco-modal__dismiss'
       );
-      if (safeCloseBtn) {
+      if (safeCloseBtn && isVisible(safeCloseBtn)) {
         dispatchReactClick(safeCloseBtn);
-        setTimeout(() => {
-          const confirmBtns = Array.from(doc.querySelectorAll('button')).filter(b => isVisible(b));
-          const discardBtn = doc.querySelector('button[data-control-name="discard_application_confirm_btn"], button[data-test-dialog-primary-btn]') ||
-            confirmBtns.find(b => (b.textContent || '').trim().toLowerCase() === 'discard');
-          if (discardBtn) dispatchReactClick(discardBtn);
-        }, 350);
+        setTimeout(() => { clickDiscardIfPresent(); }, 400);
+        setTimeout(() => { clickDiscardIfPresent(); }, 850);
         return;
       }
 
       if (modal) {
         const modalBtns = Array.from(modal.querySelectorAll('button')).filter(b => isVisible(b));
-        const dismissBtn = modal.querySelector('button[aria-label="Dismiss"], button.artdeco-modal__dismiss') ||
+        const dismissBtn = modal.querySelector('button[data-dialog-dismiss], button[aria-label="Dismiss"], button.artdeco-modal__dismiss') ||
           modalBtns.find(b => {
             const aria = (b.getAttribute('aria-label') || '').toLowerCase();
             return aria.includes('dismiss') || aria.includes('close');
           });
         if (dismissBtn) {
           dispatchReactClick(dismissBtn);
-          setTimeout(() => {
-            const confirmBtns = Array.from(doc.querySelectorAll('button')).filter(b => isVisible(b));
-            const discardBtn = doc.querySelector('button[data-control-name="discard_application_confirm_btn"], button[data-test-dialog-primary-btn]') ||
-              confirmBtns.find(b => (b.textContent || '').trim().toLowerCase() === 'discard');
-            if (discardBtn) dispatchReactClick(discardBtn);
-          }, 350);
+          setTimeout(() => { clickDiscardIfPresent(); }, 400);
+          setTimeout(() => { clickDiscardIfPresent(); }, 850);
         }
       }
     },
@@ -383,66 +408,79 @@
       const containers = Array.from(modal.querySelectorAll(
         '.fb-dash-form-element, .jobs-easy-apply-form-element, .artdeco-form-element, fieldset, div[role="radiogroup"], div[data-test-form-element]'
       ));
-      const targetContainers = containers.length > 0 ? containers : [modal];
+      const targetContainers = containers.includes(modal) ? containers : [...containers, modal];
 
       const processedInputs = new Set();
 
       for (const container of targetContainers) {
-        // 1. Radios
-        const radios = Array.from(container.querySelectorAll('input[type="radio"]'));
-        if (radios.length > 0 && !radios.some(r => processedInputs.has(r))) {
-          radios.forEach(r => processedInputs.add(r));
-          const anyChecked = radios.some(r => r.checked);
-          if (!anyChecked) {
-            const legend = matcher ? matcher.extractFieldLabel(container, radios[0]) : '';
-            const match = matcher ? matcher.findBestMatch(legend, profile, profile.screening) : null;
-            let targetVal = match ? String(match.value).toLowerCase().trim() : null;
+        // 1. Radios (group by radio.name or fieldset/radiogroup so multiple radio questions in SDUI [modal] never collapse together)
+        const allRadios = Array.from(container.querySelectorAll('input[type="radio"]'));
+        if (allRadios.length > 0) {
+          const radioGroups = new Map();
+          allRadios.forEach((r, idx) => {
+            if (processedInputs.has(r)) return;
+            const grpAncestor = r.closest('fieldset, [role="radiogroup"]');
+            const grpKey = r.name ? `name:${r.name}` : (grpAncestor ? grpAncestor : `idx:${idx}`);
+            if (!radioGroups.has(grpKey)) radioGroups.set(grpKey, []);
+            radioGroups.get(grpKey).push(r);
+          });
 
-            if (targetVal === 'true') targetVal = 'yes';
-            if (targetVal === 'false') targetVal = 'no';
+          for (const radios of radioGroups.values()) {
+            if (radios.length === 0 || radios.some(r => processedInputs.has(r))) continue;
+            radios.forEach(r => processedInputs.add(r));
+            const groupScope = radios[0].closest('fieldset, [role="radiogroup"], .fb-dash-form-element, .jobs-easy-apply-form-element') || container;
+            const anyChecked = radios.some(r => r.checked);
+            if (!anyChecked) {
+              const legend = matcher ? matcher.extractFieldLabel(groupScope, radios[0]) : '';
+              const match = matcher ? matcher.findBestMatch(legend, profile, profile.screening) : null;
+              let targetVal = match ? String(match.value).toLowerCase().trim() : null;
 
-            const radioLabels = radios.map(radio =>
-              ((findLabelForControl(container, radio)?.textContent) || radio.value || '').trim().toLowerCase()
-            );
-            const hasBooleanRadios = radioLabels.some(l => l === 'yes' || l.startsWith('yes ')) &&
-                                     radioLabels.some(l => l === 'no' || l.startsWith('no '));
+              if (targetVal === 'true') targetVal = 'yes';
+              if (targetVal === 'false') targetVal = 'no';
 
-            // Translate numeric values (e.g. "1" from screening keyword "experience") when question has Yes/No options
-            if (targetVal && hasBooleanRadios && /^\d+(?:\.\d+)?$/.test(targetVal)) {
-              targetVal = parseFloat(targetVal) > 0 ? 'yes' : 'no';
-            }
+              const radioLabels = radios.map(radio =>
+                ((findLabelForControl(groupScope, radio)?.textContent) || radio.value || '').trim().toLowerCase()
+              );
+              const hasBooleanRadios = radioLabels.some(l => l === 'yes' || l.startsWith('yes ')) &&
+                                       radioLabels.some(l => l === 'no' || l.startsWith('no '));
 
-            if (!targetVal) {
-              const lowerLeg = legend.toLowerCase();
-              if (lowerLeg.includes('authorized to work') || lowerLeg.includes('legally authorized') || lowerLeg.includes('legal right')) targetVal = 'yes';
-              else if (lowerLeg.includes('sponsorship')) targetVal = 'no';
-              else if (lowerLeg.includes('relocate') || lowerLeg.includes('commute')) targetVal = 'yes';
-              else if (lowerLeg.includes('background check') || lowerLeg.includes('drug test') || lowerLeg.includes('agreement') || lowerLeg.includes('terms') || lowerLeg.includes('consent')) targetVal = 'yes';
-              else if (lowerLeg.includes('serving notice') || lowerLeg.includes('notice period')) targetVal = 'yes';
-              else if (lowerLeg.includes('degree') || lowerLeg.includes('bachelor') || lowerLeg.includes('graduation')) targetVal = 'yes';
-              else if (lowerLeg.includes('experience') || lowerLeg.includes('proficient') || lowerLeg.includes('comfortable') || lowerLeg.includes('familiar')) targetVal = 'yes';
-            }
-
-            if (targetVal) {
-              let bestRadio = null;
-              let maxScore = -1;
-              radios.forEach((radio, idx) => {
-                const rLabel = radioLabels[idx];
-                const score = matcher ? matcher.calculateSimilarity(rLabel, targetVal) : (rLabel.includes(targetVal) ? 1 : 0);
-                if (score > maxScore) {
-                  maxScore = score;
-                  bestRadio = radio;
-                }
-              });
-
-              if (bestRadio && maxScore >= 0.35) {
-                dispatchReactRadio(bestRadio);
-                filled++;
-              } else {
-                unhandledRequired.push({ type: 'radio', label: legend, element: container });
+              // Translate numeric values (e.g. "1" from screening keyword "experience") when question has Yes/No options
+              if (targetVal && hasBooleanRadios && /^\d+(?:\.\d+)?$/.test(targetVal)) {
+                targetVal = parseFloat(targetVal) > 0 ? 'yes' : 'no';
               }
-            } else {
-              unhandledRequired.push({ type: 'radio', label: legend, element: container });
+
+              if (!targetVal) {
+                const lowerLeg = legend.toLowerCase();
+                if (lowerLeg.includes('authorized to work') || lowerLeg.includes('legally authorized') || lowerLeg.includes('legal right')) targetVal = 'yes';
+                else if (lowerLeg.includes('sponsorship')) targetVal = 'no';
+                else if (lowerLeg.includes('relocate') || lowerLeg.includes('commute')) targetVal = 'yes';
+                else if (lowerLeg.includes('background check') || lowerLeg.includes('drug test') || lowerLeg.includes('agreement') || lowerLeg.includes('terms') || lowerLeg.includes('consent')) targetVal = 'yes';
+                else if (lowerLeg.includes('serving notice') || lowerLeg.includes('notice period')) targetVal = 'yes';
+                else if (lowerLeg.includes('degree') || lowerLeg.includes('bachelor') || lowerLeg.includes('graduation')) targetVal = 'yes';
+                else if (lowerLeg.includes('experience') || lowerLeg.includes('proficient') || lowerLeg.includes('comfortable') || lowerLeg.includes('familiar')) targetVal = 'yes';
+              }
+
+              if (targetVal) {
+                let bestRadio = null;
+                let maxScore = -1;
+                radios.forEach((radio, idx) => {
+                  const rLabel = radioLabels[idx];
+                  const score = matcher ? matcher.calculateSimilarity(rLabel, targetVal) : (rLabel.includes(targetVal) ? 1 : 0);
+                  if (score > maxScore) {
+                    maxScore = score;
+                    bestRadio = radio;
+                  }
+                });
+
+                if (bestRadio && maxScore >= 0.35) {
+                  dispatchReactRadio(bestRadio);
+                  filled++;
+                } else {
+                  unhandledRequired.push({ type: 'radio', label: legend, element: groupScope });
+                }
+              } else {
+                unhandledRequired.push({ type: 'radio', label: legend, element: groupScope });
+              }
             }
           }
         }

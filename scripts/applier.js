@@ -87,6 +87,8 @@
   const CHROME_AND_FILTER_EXCLUDE_SELECTOR = [
     'header',
     'footer',
+    'dialog',
+    '[data-testid="dialog"]',
     '.global-nav',
     'nav.global-nav',
     'nav[aria-label*="Primary" i]',
@@ -104,6 +106,7 @@
   ].join(', ');
 
   const DETAIL_PANE_SELECTORS = [
+    '[data-sdui-screen*="SemanticJobDetails"]',
     '.scaffold-layout__detail',
     '.jobs-search-two-pane__details',
     '[data-view-name="job-details"]',
@@ -129,35 +132,65 @@
     return false;
   }
 
+  function containsLeftJobCards(el) {
+    if (!el) return false;
+    return Boolean(el.querySelector(
+      '[componentkey="SearchResultsMainContent"], [componentkey^="job-card-component-ref-"], [data-view-name="job-card"], div[data-job-id], [data-occludable-job-id], li.jobs-search-results__list-item, a.job-card-list__title--link'
+    ));
+  }
+
   function getDetailsPane() {
     for (const sel of DETAIL_PANE_SELECTORS) {
       try {
         const candidates = Array.from(document.querySelectorAll(sel));
         for (const el of candidates) {
-          if (isElementVisible(el) && !el.matches('main, body, html')) {
+          if (isElementVisible(el) && !el.matches('main, body, html') && !containsLeftJobCards(el)) {
+            if (sel.includes('SemanticJobDetails')) {
+              const hasTopActions = Boolean(el.querySelector('a[href*="/jobs/view/"], button[aria-label*="Apply" i], a[aria-label*="Apply" i], button[aria-label*="Save" i]'));
+              if (!hasTopActions) {
+                const lazyWrapper = el.closest('div[data-testid="lazy-column"]:not([componentkey="SearchResultsMainContent"])');
+                if (lazyWrapper && !containsLeftJobCards(lazyWrapper)) return lazyWrapper;
+              }
+            }
             return el;
           }
         }
       } catch (_) {}
     }
 
+    // SDUI right lazy-column direct lookup (/jobs/search-results/ pairs left SearchResultsMainContent with right UUID lazy-column)
+    try {
+      const lazyCols = Array.from(document.querySelectorAll('div[data-testid="lazy-column"]'));
+      for (const col of lazyCols) {
+        if (col.getAttribute('componentkey') === 'SearchResultsMainContent') continue;
+        if (!isElementVisible(col) || containsLeftJobCards(col)) continue;
+        const r = col.getBoundingClientRect();
+        const hasJobSignals = Boolean(col.querySelector(
+          'a[href*="/jobs/view/"], button[aria-label*="Easy Apply" i], button[aria-label*="Apply" i], a[aria-label*="Apply" i], button[aria-label*="Save" i]'
+        )) || (col.textContent || '').toLowerCase().includes('about the job');
+        if (hasJobSignals && r.width >= 240) {
+          return col;
+        }
+      }
+    } catch (_) {}
+
     // Structural fallback for SDUI (/jobs/search-results/) when CSS classes are obfuscated
     try {
       const firstCardHint = document.querySelector(
-        '[data-view-name="job-card"], div[data-job-id], [data-occludable-job-id], li.jobs-search-results__list-item, a.job-card-list__title--link'
+        '[role="button"][componentkey^="job-card-component-ref-"], div[componentkey^="job-card-component-ref-"], [componentkey="SearchResultsMainContent"], [data-view-name="job-card"], div[data-job-id], [data-occludable-job-id], li.jobs-search-results__list-item, a.job-card-list__title--link'
       );
       const aboutAnchors = Array.from(document.querySelectorAll(
-        '#job-details, .jobs-description__content, .jobs-box__html-content, h2, h3, [data-view-name="job-apply-button"], button[aria-label*="Easy Apply" i], button[aria-label*="Save" i]'
+        '#job-details, .jobs-description__content, .jobs-box__html-content, h2, h3, a[href*="/jobs/view/"], [data-sdui-screen*="SemanticJobDetails"], [data-view-name="job-apply-button"], button[aria-label*="Easy Apply" i], button[aria-label*="Save" i]'
       )).filter(el => {
-        if (el.id === 'job-details' || el.classList.contains('jobs-description__content')) return true;
+        if (el.id === 'job-details' || el.classList.contains('jobs-description__content') || el.matches('[data-sdui-screen*="SemanticJobDetails"]')) return true;
         if (el.matches('h2, h3')) {
           const txt = (el.textContent || '').trim().toLowerCase();
           return txt === 'about the job' || txt === 'about the company';
         }
         if (isInsideFilterOrChrome(el)) return false;
-        if (el.closest('[data-view-name="job-card"], li.jobs-search-results__list-item')) return false;
+        if (el.closest('[role="button"][componentkey^="job-card-component-ref-"], [componentkey="SearchResultsMainContent"], [data-view-name="job-card"], li.jobs-search-results__list-item')) return false;
         const r = el.getBoundingClientRect();
-        return window.innerWidth < 900 || r.left > window.innerWidth * 0.25;
+        return window.innerWidth < 900 || r.left > window.innerWidth * 0.22;
       });
 
       for (const anchor of aboutAnchors) {
@@ -165,11 +198,11 @@
         let bestPane = null;
         let p = anchor.parentElement;
         while (p && p !== document.body && p !== document.documentElement && !p.matches('main')) {
-          if (firstCardHint && p.contains(firstCardHint)) break;
+          if ((firstCardHint && p.contains(firstCardHint)) || containsLeftJobCards(p)) break;
           const pRect = p.getBoundingClientRect();
-          if (window.innerWidth >= 900 && pRect.left <= window.innerWidth * 0.20) break;
-          const hasActionArea = Boolean(p.querySelector('button, a[href*="apply" i], [aria-label*="Save" i], [aria-label*="Apply" i]'));
-          if (hasActionArea && pRect.width >= 280) {
+          if (window.innerWidth >= 900 && pRect.left <= window.innerWidth * 0.18) break;
+          const hasActionArea = Boolean(p.querySelector('button, a[href*="apply" i], a[href*="/jobs/view/"], [aria-label*="Save" i], [aria-label*="Apply" i]'));
+          if (hasActionArea && pRect.width >= 240) {
             bestPane = p;
           }
           p = p.parentElement;
@@ -186,7 +219,7 @@
     try {
       if (isInsideFilterOrChrome(el)) return true;
       if (el.closest(
-        '.scaffold-layout__detail, .jobs-search-two-pane__details, [data-view-name="job-details"], [data-view-name="job-detail"], #job-details, .jobs-description__content, .jobs-search__job-details, div.job-view-layout, .jobs-details__main-content, .job-details-jobs-unified-top-card'
+        '[data-sdui-screen*="SemanticJobDetails"], .scaffold-layout__detail, .jobs-search-two-pane__details, [data-view-name="job-details"], [data-view-name="job-detail"], #job-details, .jobs-description__content, .jobs-search__job-details, div.job-view-layout, .jobs-details__main-content, .job-details-jobs-unified-top-card'
       )) {
         return true;
       }
@@ -499,8 +532,23 @@
              !t.includes('applied');
     });
     if (extApply) {
-      const url = extApply.getAttribute('href') ? extApply.href : window.location.href;
-      return { type: 'company_site', element: extApply, url };
+      let resolvedUrl = window.location.href;
+      const rawHref = extApply.getAttribute('href');
+      if (rawHref && rawHref !== '#') {
+        resolvedUrl = extApply.href || rawHref;
+        try {
+          const parsed = new URL(resolvedUrl, window.location.origin);
+          if (parsed.pathname.includes('/safety/go') && parsed.searchParams.get('url')) {
+            resolvedUrl = parsed.searchParams.get('url');
+          }
+        } catch (_) {}
+      } else if (card) {
+        const jid = extractCardJobId(card);
+        if (jid && /^\d{6,14}$/.test(String(jid))) {
+          resolvedUrl = `https://www.linkedin.com/jobs/view/${jid}/`;
+        }
+      }
+      return { type: 'company_site', element: extApply, url: resolvedUrl };
     }
 
     // 4. Already applied fallback text check inside top card
@@ -528,6 +576,7 @@
     const selectors = [
       'button.jobs-save-button',
       'button[data-job-id][aria-label*="Save" i]',
+      'button[aria-label*="Save the job" i]',
       'button[aria-label*="Save job" i]',
       'button[aria-label*="Save this job" i]',
       'button[data-control-name="save_job"]',
@@ -613,10 +662,11 @@
   function extractPaneHeadingText(pane) {
     if (!pane) return '';
     const headingEls = Array.from(pane.querySelectorAll(
-      '.job-details-jobs-unified-top-card__job-title, .jobs-unified-top-card__job-title, h1[class*="job-title"], [data-view-name="job-details"] h1, h1, h2'
+      '.job-details-jobs-unified-top-card__job-title, .jobs-unified-top-card__job-title, h1[class*="job-title"], [data-view-name="job-details"] h1, a[href*="/jobs/view/"], h1, h2'
     ));
     for (const h of headingEls) {
       if (h.closest('#job-details, .jobs-description__content')) continue;
+      if (h.tagName === 'A' && (h.getAttribute('href') || '').trim() === '#') continue;
       const t = cleanTitleText(h.textContent);
       if (t && !isGenericHeading(t)) return t;
     }
@@ -632,10 +682,16 @@
     let jobTitle = '';
     if (card) {
       const cardTitleEl = card.querySelector(
-        'a.job-card-list__title--link span[aria-hidden="true"], a.job-card-list__title--link strong, a.job-card-list__title--link, a.job-card-container__link, .job-card-list__title, [class*="job-card-list__title"], [class*="job-title"], strong, h3, h2, a[href*="/jobs/view/"], a[href*="currentJobId="]'
+        'a.job-card-list__title--link span[aria-hidden="true"], a.job-card-list__title--link strong, a.job-card-list__title--link, a.job-card-container__link, .job-card-list__title, [class*="job-card-list__title"], [class*="job-title"], p span[aria-hidden="true"], p, strong, h3, h2, a[href*="/jobs/view/"], a[href*="currentJobId="]'
       );
-      if (cardTitleEl) {
+      if (cardTitleEl && !cardTitleEl.closest('button[aria-label*="Dismiss" i]')) {
         jobTitle = cleanTitleText(cardTitleEl.textContent);
+      }
+      if (!jobTitle) {
+        const dismissBtn = card.querySelector('button[aria-label^="Dismiss " i]');
+        const dismissAria = dismissBtn?.getAttribute('aria-label') || '';
+        const dm = dismissAria.match(/^dismiss\s+(.+?)\s+job$/i);
+        if (dm && dm[1]) jobTitle = dm[1].trim();
       }
       if (!jobTitle && cardLines.length > 0) {
         jobTitle = cardLines[0];
@@ -643,7 +699,7 @@
     }
 
     // Supplement from details pane top card (avoid generic headings like "About the company")
-    if (!jobTitle && pane) {
+    if ((!jobTitle || jobTitle === 'Unknown Role') && pane) {
       jobTitle = extractPaneHeadingText(pane);
     }
     if (!jobTitle) jobTitle = 'Unknown Role';
@@ -696,6 +752,24 @@
         const candidateLoc = parts.find(p => !p.toLowerCase().includes('ago') && !p.toLowerCase().includes('applicant') && !p.toLowerCase().includes('promoted') && p !== company);
         if (candidateLoc) location = candidateLoc;
       }
+      if (!location) {
+        const metaParagraphs = Array.from(pane.querySelectorAll('p')).slice(0, 12);
+        for (const pEl of metaParagraphs) {
+          const rawTxt = (pEl.textContent || '').replace(/\s+/g, ' ').trim();
+          if (rawTxt.length > 3 && rawTxt.length < 180 && (/\bago\b/i.test(rawTxt) || rawTxt.includes('·'))) {
+            const parts = rawTxt.split(/[·•|]/).map(s => s.trim()).filter(Boolean);
+            const locPart = parts.find(pt =>
+              pt !== company &&
+              pt !== jobTitle &&
+              !/\bago\b|\bapplicant|\bpromoted|\bresponses?\b|\bclicked\b|\breviewing\b/i.test(pt)
+            );
+            if (locPart) {
+              location = locPart;
+              break;
+            }
+          }
+        }
+      }
     }
     if (!location && pane) {
       const locSpan = pane.querySelector('.job-details-jobs-unified-top-card__bullet ~ span, [class*="workplace-type"]');
@@ -709,10 +783,16 @@
   function extractCardTitleHint(card) {
     if (!card) return '';
     const el = card.querySelector(
-      'a.job-card-list__title--link span[aria-hidden="true"], a.job-card-list__title--link strong, a.job-card-list__title--link, a.job-card-container__link, .job-card-list__title, [class*="job-title"], strong, h3, a[href*="/jobs/view/"], a[href*="currentJobId="]'
+      'a.job-card-list__title--link span[aria-hidden="true"], a.job-card-list__title--link strong, a.job-card-list__title--link, a.job-card-container__link, .job-card-list__title, [class*="job-title"], p span[aria-hidden="true"], p, strong, h3, a[href*="/jobs/view/"], a[href*="currentJobId="]'
     );
-    const t = cleanTitleText(el ? el.textContent : '');
-    if (t) return t;
+    if (el && !el.closest('button[aria-label*="Dismiss" i]')) {
+      const t = cleanTitleText(el.textContent);
+      if (t) return t;
+    }
+    const dismissBtn = card.querySelector('button[aria-label^="Dismiss " i]');
+    const dismissAria = dismissBtn?.getAttribute('aria-label') || '';
+    const dm = dismissAria.match(/^dismiss\s+(.+?)\s+job$/i);
+    if (dm && dm[1]) return dm[1].trim();
     const lines = extractCardLines(card);
     return lines[0] || '';
   }
@@ -724,10 +804,10 @@
       return explicitDesc;
     }
     if (pane) {
-      const aboutH = Array.from(pane.querySelectorAll('h2, h3')).find(h => (h.textContent || '').trim().toLowerCase() === 'about the job');
+      const aboutH = Array.from(pane.querySelectorAll('h2, h3, h4, p, span')).find(h => (h.textContent || '').trim().toLowerCase() === 'about the job');
       if (aboutH) {
         let p = aboutH.parentElement;
-        while (p && p !== pane && !p.matches('main, body')) {
+        while (p && p !== pane && !p.matches('main, body, [data-sdui-screen]')) {
           const txtLen = (p.innerText || p.textContent || '').trim().length;
           if (txtLen > 120) return p;
           p = p.parentElement;
@@ -743,20 +823,20 @@
   async function expandJobDescription(pane) {
     if (!pane) return;
     const descScope = findDescriptionContainer(pane);
-    const findExpanders = (root) => Array.from(root.querySelectorAll('button, a, span[role="button"], [data-testid="expandable-text-button"]')).filter(el => {
+    const findExpanders = (root) => Array.from(root.querySelectorAll('button, a, span[role="button"], div[role="button"], span[tabindex], [data-testid="expandable-text-button"]')).filter(el => {
       if (!isElementVisible(el)) return false;
-      if (el.closest('[data-view-name="job-card"]')) return false;
+      if (el.closest('[data-view-name="job-card"], [componentkey^="job-card-component-ref-"]')) return false;
       const txt = (el.innerText || el.textContent || '').replace(/\u2026/g, '...').replace(/\s+/g, ' ').trim().toLowerCase();
       const aria = (el.getAttribute('aria-label') || '').toLowerCase();
-      if (txt.includes('match details') || txt.includes('promoted') || txt.includes('ai search')) return false;
+      if (txt.includes('match details') || txt.includes('promoted') || txt.includes('ai search') || aria.includes('about the company') || txt.includes('about the company')) return false;
       return el.getAttribute('data-testid') === 'expandable-text-button' ||
              txt === '... more' ||
              txt === '...more' ||
              txt === '.. more' ||
              txt === 'more' ||
              txt === 'see more' ||
-             txt === 'show more' ||
              txt === 'read more' ||
+             (txt === 'show more' && !el.closest('[aria-label*="company" i]')) ||
              aria.includes('click to see more description') ||
              aria.includes('show more, visually') ||
              aria.includes('see more');
@@ -795,16 +875,17 @@
         const currPaneTitle = extractPaneHeadingText(pane);
         const normCurr = normTitle(currPaneTitle);
 
+        const paneDirectMatch = isNumericId && Boolean(pane.querySelector(`a[href*="/jobs/view/${jobId}"]`));
         const urlSwitched = isNumericId && currUrlJobId === String(jobId) && !alreadyOnSameUrl;
         const titleChanged = normCurr && normPrev && normCurr !== normPrev;
         const titleMatchedExpected = normCurr && normExpected && (normCurr.includes(normExpected) || normExpected.includes(normCurr));
         const noPreviousContext = !normPrev && !prevUrlJobId;
 
-        const switchedReady = alreadyOnSameUrl || urlSwitched || titleChanged || titleMatchedExpected || noPreviousContext;
+        const switchedReady = alreadyOnSameUrl || paneDirectMatch || urlSwitched || titleChanged || titleMatchedExpected || noPreviousContext;
 
         const desc = findDescriptionContainer(pane);
         const hasActionBtn = Boolean(
-          pane.querySelector('button.jobs-apply-button, [data-view-name="job-apply-button"], button[aria-label*="Apply" i], a[aria-label*="Apply" i], button[aria-label*="Save" i]')
+          pane.querySelector('button.jobs-apply-button, [data-view-name="job-apply-button"], button[aria-label*="Apply" i], a[aria-label*="Apply" i], a[href*="/safety/go/"], button[aria-label*="Save" i]')
         );
 
         if (switchedReady && (desc || hasActionBtn)) {
@@ -1010,6 +1091,13 @@
   function extractCardJobId(card) {
     if (!card) return null;
     try {
+      // 0. Modern LinkedIn SDUI componentkey ("job-card-component-ref-<JOB_ID>")
+      const compKey = card.getAttribute('componentkey') || '';
+      if (compKey && /(?:job-card-component-ref|job|posting)/i.test(compKey)) {
+        const m = compKey.match(/(\d{6,14})/);
+        if (m) return m[1];
+      }
+
       // 1. Direct job data attributes on card (NEVER use generic 'id' or ember IDs)
       const dataAttrs = ['data-job-id', 'data-occludable-job-id', 'data-entity-urn', 'data-chameleon-result-urn'];
       for (const attrName of dataAttrs) {
@@ -1018,11 +1106,6 @@
           const m = val.match(/\d{6,14}/);
           if (m) return m[0];
         }
-      }
-      const compKey = card.getAttribute('componentkey') || '';
-      if (/job|posting/i.test(compKey)) {
-        const m = compKey.match(/\d{6,14}/);
-        if (m) return m[0];
       }
 
       // 2. Job data attributes on child elements
@@ -1123,14 +1206,23 @@
   function getJobListContainer() {
     const detailsPane = getDetailsPane();
 
-    // 1. Traverse up from an actual rendered job card first (most accurate across Classic & SDUI)
+    // 1. Modern SDUI LazyColumn left list container
+    const sduiListCol = document.querySelector('div[data-testid="lazy-column"][componentkey="SearchResultsMainContent"]');
+    if (sduiListCol) {
+      if (sduiListCol.scrollHeight > sduiListCol.clientHeight + 20) return sduiListCol;
+      const ancestorScroller = findScrollableAncestor(sduiListCol, detailsPane);
+      if (ancestorScroller) return ancestorScroller;
+      return sduiListCol;
+    }
+
+    // 2. Traverse up from an actual rendered job card (most accurate across Classic & SDUI)
     const renderedCards = getRenderedJobCards();
     if (renderedCards.length > 0) {
       const scroller = findScrollableAncestor(renderedCards[0], detailsPane);
       if (scroller) return scroller;
     }
 
-    // 2. Direct modern & classic LinkedIn left rail containers (MUST actually be scrollable!)
+    // 3. Direct modern & classic LinkedIn left rail containers (MUST actually be scrollable!)
     const selectors = [
       '.scaffold-layout__list',
       'div.scaffold-layout__list',
@@ -1149,9 +1241,9 @@
       }
     }
 
-    // 3. Fallback: scan card anchors across document
+    // 4. Fallback: scan card anchors across document
     const sample = Array.from(document.querySelectorAll(
-      'div[data-view-name="job-card"], div[data-job-id], [data-occludable-job-id], li.jobs-search-results__list-item, a[href*="/jobs/view/"], a[href*="currentJobId="]'
+      '[role="button"][componentkey^="job-card-component-ref-"], div[data-view-name="job-card"], div[data-job-id], [data-occludable-job-id], li.jobs-search-results__list-item, a[href*="/jobs/view/"], a[href*="currentJobId="]'
     )).find(el => !isInsideDetailsPaneOrNav(el, detailsPane));
     if (sample) {
       const scroller = findScrollableAncestor(sample, detailsPane);
@@ -1196,8 +1288,8 @@
     const deduped = [];
     const seenKeys = new Set();
     const detailsPane = getDetailsPane();
-    const detailsRect = detailsPane && window.innerWidth >= 900 ? detailsPane.getBoundingClientRect() : null;
-    const enforceLeftHalfGeometry = Boolean(detailsRect && detailsRect.width >= 280 && detailsRect.left > 300);
+    const detailsRect = detailsPane ? detailsPane.getBoundingClientRect() : null;
+    const enforceLeftHalfGeometry = Boolean(detailsRect && detailsRect.width >= 240 && detailsRect.left > 240);
 
     function tryAddCard(cardEl, allowFallbackKey = false) {
       if (!cardEl || isInsideDetailsPaneOrNav(cardEl, detailsPane)) return;
@@ -1224,6 +1316,18 @@
       }
     }
 
+    // Tier 0: Modern LinkedIn SDUI Job Cards (<div role="button" componentkey="job-card-component-ref-<JOB_ID>">)
+    const sduiCardElements = Array.from(document.querySelectorAll(
+      '[role="button"][componentkey^="job-card-component-ref-"], div[componentkey^="job-card-component-ref-"], [data-testid="lazy-column"][componentkey="SearchResultsMainContent"] [role="button"][componentkey]'
+    ));
+    for (const el of sduiCardElements) {
+      if (el.tagName === 'BUTTON') continue;
+      const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+      if (aria.startsWith('dismiss')) continue;
+      const cardEl = el.closest('[role="button"][componentkey^="job-card-component-ref-"]') || el;
+      tryAddCard(cardEl, false);
+    }
+
     // Tier 1: Invariant Job Link Discovery (both /jobs/view/ and raw ?currentJobId=)
     const candidateLinks = Array.from(document.querySelectorAll(
       'a.job-card-list__title--link, a.job-card-container__link, a[href*="/jobs/view/"], a[href*="currentJobId="], a[data-control-name="job_card_click"]'
@@ -1235,7 +1339,7 @@
       if (rawHref === '#') continue;
 
       const cardContainer = link.closest(
-        'li.jobs-search-results__list-item, li.scaffold-layout__list-item, li[data-occludable-job-id], [data-occludable-job-id], div.job-card-container, div[data-view-name="job-card"], div[data-job-id], div.artdeco-entity-lockup, div.base-card, div[data-entity-urn*="jobPosting"], li, div[role="listitem"]'
+        'li.jobs-search-results__list-item, li.scaffold-layout__list-item, li[data-occludable-job-id], [data-occludable-job-id], div.job-card-container, div[data-view-name="job-card"], div[role="button"][componentkey^="job-card-component-ref-"], div[data-job-id], div.artdeco-entity-lockup, div.base-card, div[data-entity-urn*="jobPosting"], li, div[role="listitem"]'
       ) || link.closest('li') || link.parentElement?.parentElement || link;
 
       tryAddCard(cardContainer, false);
@@ -1253,7 +1357,7 @@
 
     const explicitElements = Array.from(document.querySelectorAll(explicitCardSelectors.join(', ')));
     for (const el of explicitElements) {
-      const cardEl = el.closest('li.jobs-search-results__list-item, li.scaffold-layout__list-item, [data-view-name="job-card"]') || el;
+      const cardEl = el.closest('li.jobs-search-results__list-item, li.scaffold-layout__list-item, [data-view-name="job-card"], [role="button"][componentkey^="job-card-component-ref-"]') || el;
       tryAddCard(cardEl, true);
     }
 
@@ -1273,7 +1377,7 @@
     if (!card) return false;
     const appliedBadge = card.querySelector('.job-card-container__footer-job-state, [data-test-job-card-applied]');
     if (appliedBadge && /\bapplied\b/i.test(appliedBadge.textContent || '')) return true;
-    const textElements = Array.from(card.querySelectorAll('span, li, div, time'));
+    const textElements = Array.from(card.querySelectorAll('span, li, div, p, time'));
     return textElements.some(el => {
       if (el.children.length > 1) return false;
       const t = (el.textContent || '').trim().toLowerCase();
@@ -1284,15 +1388,21 @@
 
   function selectJobCard(card) {
     if (!card) return;
-    // Prefer links that update currentJobId in-place, or non-_blank clickable elements to avoid opening new tabs
-    const samePaneLink = card.querySelector('a[href*="currentJobId="]:not([target="_blank"])');
-    const titleLink = card.querySelector('a.job-card-list__title--link:not([target="_blank"]), a.job-card-container__link:not([target="_blank"]), a[href*="/jobs/view/"]:not([target="_blank"])');
-    const cardSurface = card.querySelector('[data-view-name="job-card"], .job-card-container, .job-card-list__entity-lockup, div[data-job-id], .artdeco-entity-lockup') || card;
+    let clickable = card;
+    if (!card.matches?.('[role="button"][componentkey^="job-card-component-ref-"]')) {
+      const samePaneLink = card.querySelector('a[href*="currentJobId="]:not([target="_blank"])');
+      const titleLink = card.querySelector('a.job-card-list__title--link:not([target="_blank"]), a.job-card-container__link:not([target="_blank"]), a[href*="/jobs/view/"]:not([target="_blank"])');
+      const cardSurface = card.querySelector('[role="button"][componentkey^="job-card-component-ref-"], [data-view-name="job-card"], .job-card-container, .job-card-list__entity-lockup, div[data-job-id], .artdeco-entity-lockup') || card;
 
-    let clickable = samePaneLink || cardSurface;
-    // If card surface itself has a non-_blank title link and isn't explicitly an SDUI job-card div, prefer clicking safe surface or link
-    if (!samePaneLink && titleLink && !card.matches('[data-view-name="job-card"]')) {
-      clickable = titleLink;
+      clickable = samePaneLink || cardSurface;
+      if (!samePaneLink && titleLink && !card.matches('[data-view-name="job-card"]')) {
+        clickable = titleLink;
+      }
+    }
+
+    // Never click inside the card's "Dismiss" button!
+    if (clickable && clickable.tagName === 'BUTTON' && (clickable.getAttribute('aria-label') || '').toLowerCase().includes('dismiss')) {
+      clickable = card;
     }
 
     try {
@@ -1659,11 +1769,14 @@
 
   function looksLikePaginationStrip(el) {
     if (!el) return false;
+    const testId = (el.getAttribute('data-testid') || '').toLowerCase();
+    if (testId.startsWith('pagination-')) return true;
     const aria = (el.getAttribute('aria-label') || '').toLowerCase();
     const href = el.getAttribute('href') || '';
     if (aria.includes('page') || aria.includes('next') || href.includes('start=')) return true;
-    const navParent = el.closest('.artdeco-pagination, [aria-label*="pagination" i], .jobs-search-pagination, [data-view-name*="pagination"], [role="navigation"], nav, ul');
+    const navParent = el.closest('[data-testid="pagination-controls-list"], .artdeco-pagination, [aria-label*="pagination" i], .jobs-search-pagination, [data-view-name*="pagination"], [role="navigation"], nav, ul') || el.parentElement;
     if (navParent) {
+      if (navParent.querySelector('[data-testid="pagination-controls-list"], [data-testid^="pagination-indicator-"]')) return true;
       const siblingTexts = Array.from(navParent.querySelectorAll('button, a')).map(b => (b.textContent || '').trim().toLowerCase());
       return siblingTexts.includes('next') || siblingTexts.includes('1') || siblingTexts.some(t => t.startsWith('next'));
     }
@@ -1690,7 +1803,7 @@
     function isSafePaginationElement(el) {
       if (!el || !isElementVisible(el)) return false;
       // CRITICAL: Must NOT be inside the top nav bar, message overlay, details pane, filter bar, or modals
-      if (el.closest('header, nav.global-nav, .global-nav, #msg-overlay, .msg-overlay-list-bubble, aside, [role="dialog"], .scaffold-layout__detail, [data-view-name="job-details"], .search-reusables__filters-bar-grouping, #search-reusables__filters-bar, [role="toolbar"]')) {
+      if (el.closest('header, nav.global-nav, .global-nav, #msg-overlay, .msg-overlay-list-bubble, aside, dialog, [data-testid="dialog"], [role="dialog"], .scaffold-layout__detail, [data-view-name="job-details"], [data-sdui-screen*="SemanticJobDetails"], .search-reusables__filters-bar-grouping, #search-reusables__filters-bar, [role="toolbar"]')) {
         return false;
       }
       return true;
@@ -1698,8 +1811,13 @@
 
     const targetPageNum = (currentPageNum || 1) + 1;
 
-    // Strategy 1: Check pagination container if present
-    const paginationContainer = document.querySelector(
+    // Strategy 1: Check SDUI pagination wrapper (ul[data-testid="pagination-controls-list"].parentElement holds both 1 2 3 and sibling Next) or classic container
+    const sduiPagList = document.querySelector('[data-testid="pagination-controls-list"]');
+    const sduiPagWrapper = (sduiPagList && sduiPagList.parentElement && isSafePaginationElement(sduiPagList.parentElement))
+      ? sduiPagList.parentElement
+      : null;
+
+    const paginationContainer = sduiPagWrapper || document.querySelector(
       '.artdeco-pagination, [aria-label*="pagination" i], .jobs-search-pagination, [data-view-name*="pagination"], .jobs-search-results-list__pagination, div[class*="pagination"], nav[class*="pagination"], ul[class*="pagination"], .scaffold-layout__list-pagination'
     );
 
@@ -1722,9 +1840,11 @@
 
       // 1B. Check for "Next" / "Next >" button in container
       const nextBtn = pageButtons.find(b => {
+        const testId = (b.getAttribute('data-testid') || '').toLowerCase();
         const txt = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
         const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-        return b.classList.contains('artdeco-pagination__button--next') ||
+        return testId === 'pagination-controls-next-button-visible' ||
+               b.classList.contains('artdeco-pagination__button--next') ||
                txt === 'next' || txt.startsWith('next') || txt === 'next >' ||
                aria === 'next' || aria.includes('next page') || aria === 'view next page';
       });
@@ -1746,7 +1866,7 @@
     }
 
     // Strategy 2: Direct Search for Page Number or "Next >" inside verified pagination strip
-    const searchScope = document.querySelector('.scaffold-layout__list, main, [class*="search-results"]') || document;
+    const searchScope = document.querySelector('[componentkey="SearchResultsMainContent"], .scaffold-layout__list, main, [class*="search-results"]') || document;
     const candidateButtons = Array.from(searchScope.querySelectorAll('button, a'))
       .filter(b => isSafePaginationElement(b) && looksLikePaginationStrip(b));
 
@@ -1766,9 +1886,11 @@
 
     // 2B. Find "Next >" button
     const docNextBtn = candidateButtons.find(b => {
+      const testId = (b.getAttribute('data-testid') || '').toLowerCase();
       const txt = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
       const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-      return b.classList.contains('artdeco-pagination__button--next') ||
+      return testId === 'pagination-controls-next-button-visible' ||
+             b.classList.contains('artdeco-pagination__button--next') ||
              txt === 'next' || txt.startsWith('next') || txt === 'next >' ||
              aria === 'next' || aria.includes('next page') || aria === 'view next page';
     });
@@ -1953,20 +2075,28 @@
       const settings = session.settings || profile.autoApplierSettings || {};
       const maxJobs = settings.maxJobsPerSession || 0; // 0 = uncapped
 
-      // Guard 1: If landed on global search /search/results/ (Pic 1), auto-click "Jobs" pill to transition to /jobs/search-results/ (Pic 2)
+      // Guard 1: If landed on global search /search/results/ (Pic 1), auto-click "Jobs" pill or "Show all" Jobs link to transition to /jobs/search-results/ (Pic 2)
       if (window.location.pathname.includes('/search/results/')) {
         log('🔍 Global search results detected (/search/results/). Clicking "Jobs" tab...', 'info');
         updateFloatingPill('Clicking "Jobs" tab...');
-        const controls = Array.from(document.querySelectorAll('button, a')).filter(el => isElementVisible(el));
-        const jobsPill = controls.find(el => {
+        const controls = Array.from(document.querySelectorAll('a, button, label, div[aria-label="Filter by Jobs" i], input[aria-label="Filter by Jobs" i]'))
+          .filter(el => el.tagName === 'INPUT' || isElementVisible(el));
+        const showAllJobsLink = controls.find(el => {
+          if (el.tagName !== 'A') return false;
+          if (el.closest('header, nav.global-nav, .global-nav, #msg-overlay')) return false;
+          const href = el.getAttribute('href') || '';
+          const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          return /\/jobs\/search/i.test(href) && txt.includes('show all');
+        });
+        const jobsPill = showAllJobsLink || controls.find(el => {
           if (el.closest('header, nav.global-nav, .global-nav, #msg-overlay')) return false;
           const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
           const aria = (el.getAttribute('aria-label') || '').toLowerCase();
-          return txt === 'jobs' || aria === 'jobs' || (el.tagName === 'A' && /\/jobs\/search/i.test(el.getAttribute('href') || '') && txt.startsWith('show all'));
+          return aria === 'filter by jobs' || aria === 'jobs' || txt === 'jobs';
         });
         if (jobsPill) {
           triggerClick(jobsPill);
-          await sleep(3000);
+          await sleep(3200);
         } else {
           const currentQuery = session.queryQueue?.[session.currentQueryIndex] || settings.targetJobQuery || profile.work?.targetRole?.jobTitle || 'Data Analyst';
           window.location.href = buildLinkedInSearchUrl(currentQuery, settings);
@@ -1974,8 +2104,8 @@
         }
       }
 
-      // Guard 2: If currently on a standalone /jobs/view/ page, redirect back to search results
-      if (window.location.pathname.includes('/jobs/view')) {
+      // Guard 2: If currently on a standalone /jobs/view/ page (with NO search cards rendered), redirect back to search results
+      if (window.location.pathname.includes('/jobs/view') && getRenderedJobCards().length === 0) {
         log('⚠️ Detected standalone job view page (/jobs/view/). Redirecting back to search results...', 'warning');
         updateFloatingPill('Redirecting to search page...');
         const currentQuery = session.queryQueue?.[session.currentQueryIndex] || settings.targetJobQuery || profile.work?.targetRole?.jobTitle || 'Data Analyst';
@@ -2003,8 +2133,8 @@
           break;
         }
 
-        // Standalone page guard inside loop
-        if (window.location.pathname.includes('/jobs/view')) {
+        // Standalone page guard inside loop (skip when split-view left-rail cards remain mounted under SPA overlay)
+        if (window.location.pathname.includes('/jobs/view') && getRenderedJobCards().length === 0) {
           log('⚠️ Detected standalone job view page (/jobs/view/). Redirecting back to search results...', 'warning');
           updateFloatingPill('Redirecting to search page...');
           const currentQuery = session.queryQueue?.[session.currentQueryIndex] || settings.targetJobQuery || profile.work?.targetRole?.jobTitle || 'Data Analyst';
