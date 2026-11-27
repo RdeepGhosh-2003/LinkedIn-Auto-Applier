@@ -303,9 +303,10 @@
       const mouseEventInit = { bubbles: true, cancelable: true, view: window };
       el.dispatchEvent(new MouseEvent('mousedown', mouseEventInit));
       el.dispatchEvent(new MouseEvent('mouseup', mouseEventInit));
-      el.dispatchEvent(new MouseEvent('click', mouseEventInit));
       if (typeof el.click === 'function') {
         el.click();
+      } else {
+        el.dispatchEvent(new MouseEvent('click', mouseEventInit));
       }
     } catch (_) {
       try { el.click(); } catch (e) {}
@@ -921,11 +922,24 @@
   async function waitAndCloseEasyApplyModals(maxWaitMs = 7000, waitForConfirmation = false) {
     const start = Date.now();
     let sawSubmittedPopup = false;
+    let sawErrorToast = null;
     let closeAttempts = 0;
 
     while (Date.now() - start < maxWaitMs) {
       const ff = window.LinkedInAutoFormFiller;
-      if (!ff) return true;
+      if (!ff) return { closed: true, errorToast: sawErrorToast };
+
+      if (waitForConfirmation && !sawErrorToast) {
+        const errTxt = ff.getSubmissionErrorToast?.();
+        if (errTxt) {
+          sawErrorToast = errTxt;
+          log(`⚠️ LinkedIn reported a submission error toast: "${errTxt}"`, 'warning');
+          // Close any open modal cleanly without falsely marking the job as Applied
+          ff.closeModal?.(document, { preferDone: false });
+          await sleep(550);
+          return { closed: !(ff.hasOpenModal?.()), errorToast: sawErrorToast };
+        }
+      }
 
       const modal = ff.getModal?.();
       const submitted = ff.isApplicationSubmitted?.(modal);
@@ -942,21 +956,21 @@
         await sleep(550);
         if (!ff.hasOpenModal?.() && (!waitForConfirmation || sawSubmittedPopup || Date.now() - start >= 2400)) {
           await sleep(450);
-          if (!ff.hasOpenModal?.()) return true;
+          if (!ff.hasOpenModal?.()) return { closed: true, errorToast: sawErrorToast };
         }
         continue;
       }
 
-      // If no modal is visible right after clicking Submit, wait briefly in case "Application sent" animation is still mounting
+      // If no modal is visible right after clicking Submit, wait briefly in case "Application sent" animation or error toast is still mounting
       if (waitForConfirmation && !sawSubmittedPopup && (Date.now() - start) < 2200) {
         await sleep(350);
         continue;
       }
 
-      return true;
+      return { closed: true, errorToast: sawErrorToast };
     }
 
-    return !(window.LinkedInAutoFormFiller?.hasOpenModal?.());
+    return { closed: !(window.LinkedInAutoFormFiller?.hasOpenModal?.()), errorToast: sawErrorToast };
   }
 
   async function executeEasyApplyFlow(profile, settings, applyBtn = null) {
@@ -1061,13 +1075,18 @@
         }
       }
 
-      await humanDelay(settings?.stepDelayMs || 900);
+      await humanDelay(Math.max(1100, settings?.stepDelayMs || 1100));
 
       // Advance or Submit
       const advRes = await window.LinkedInAutoFormFiller?.advanceOrSubmit(currentModal, settings);
       if (advRes?.action === 'submitted') {
         log('Clicked Submit application button! Waiting for confirmation...', 'info');
-        await waitAndCloseEasyApplyModals(7500, true);
+        const waitRes = await waitAndCloseEasyApplyModals(7500, true);
+        if (waitRes?.errorToast) {
+          await sleep(1500);
+          return { success: false, reason: 'submission_error' };
+        }
+        await sleep(1600);
         return { success: true };
       } else if (advRes?.action === 'review_pause') {
         log('⏸️ Auto-Submit disabled: paused on Review step for manual submit.', 'info');
@@ -1457,9 +1476,10 @@
       const mouseEventInit = { bubbles: true, cancelable: true, view: window };
       clickable.dispatchEvent(new MouseEvent('mousedown', mouseEventInit));
       clickable.dispatchEvent(new MouseEvent('mouseup', mouseEventInit));
-      clickable.dispatchEvent(new MouseEvent('click', mouseEventInit));
       if (typeof clickable.click === 'function') {
         clickable.click();
+      } else {
+        clickable.dispatchEvent(new MouseEvent('click', mouseEventInit));
       }
     } catch (_) {}
   }
@@ -1741,6 +1761,7 @@
       } else {
         const failDetail = result.reason === 'unresolved_fields' ? 'Unresolved Questions' :
                            result.reason === 'max_steps_exceeded' ? 'Multi-Step Limit' :
+                           result.reason === 'submission_error' ? 'LinkedIn Submit Error (Retry Later)' :
                            (result.reason || 'Manual Review');
         log(`⚠️ Could not auto-complete application for "${jobTitle}" (${failDetail}).`, 'warning');
         log(`📋 Auto-saving to "Saved Jobs" for manual completion so opportunity is not lost!`, 'info');

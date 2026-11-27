@@ -87,8 +87,12 @@
     if (typeof element.focus === 'function') element.focus();
     element.dispatchEvent(new MouseEvt('mousedown', { bubbles: true, cancelable: true }));
     element.dispatchEvent(new MouseEvt('mouseup', { bubbles: true, cancelable: true }));
-    element.dispatchEvent(new MouseEvt('click', { bubbles: true, cancelable: true }));
-    if (typeof element.click === 'function') element.click();
+    // Invoke native .click() ONCE when available so React's click listener never fires twice in <1ms
+    if (typeof element.click === 'function') {
+      element.click();
+    } else {
+      element.dispatchEvent(new MouseEvt('click', { bubbles: true, cancelable: true }));
+    }
   }
 
   function cssEscape(id) {
@@ -112,10 +116,12 @@
 
   function dispatchReactRadio(radio) {
     if (!radio) return;
-    setNativeChecked(radio, true);
     const label = findLabelForControl(radio.ownerDocument || document, radio);
     if (label) dispatchReactClick(label);
-    dispatchReactClick(radio);
+    if (!radio.checked) {
+      setNativeChecked(radio, true);
+      dispatchReactClick(radio);
+    }
     radio.dispatchEvent(new Event('input', { bubbles: true }));
     radio.dispatchEvent(new Event('change', { bubbles: true }));
   }
@@ -253,6 +259,27 @@
 
     hasOpenModal(documentRef = document) {
       return Boolean(this.getModal(documentRef));
+    },
+
+    getSubmissionErrorToast(documentRef = document) {
+      const doc = documentRef || document;
+      const errNodes = Array.from(doc.querySelectorAll(
+        '.artdeco-toast--error, .artdeco-toast-item--error, [data-test-artdeco-toast-item-type="error"], [role="alert"], [role="status"], .artdeco-inline-feedback--error'
+      )).filter(el => isVisible(el, true));
+      for (const node of errNodes) {
+        const txt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+        const lower = txt.toLowerCase();
+        if (
+          lower.includes("couldn't submit your application") ||
+          lower.includes('could not submit your application') ||
+          lower.includes('couldn’t submit your application') ||
+          lower.includes('unable to submit') ||
+          lower.includes('error submitting')
+        ) {
+          return txt;
+        }
+      }
+      return null;
     },
 
     checkCaptcha(documentRef = document) {
