@@ -175,14 +175,14 @@
     return cb.checked === desiredState;
   }
 
-  function isVisible(el) {
+  function isVisible(el, ignoreOpacity = false) {
     if (!el) return false;
     try {
       const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+      if (style.display === 'none' || style.visibility === 'hidden' || (!ignoreOpacity && style.opacity === '0')) return false;
       if (style.display === 'contents') {
         const child = el.querySelector('a, button, div, span, form') || el.firstElementChild;
-        return child ? isVisible(child) : true;
+        return child ? isVisible(child, ignoreOpacity) : true;
       }
       if (el.offsetWidth > 0 || el.offsetHeight > 0) return true;
       const rect = el.getBoundingClientRect();
@@ -211,32 +211,36 @@
 
       // 1. Modern LinkedIn SDUI Easy Apply <dialog> screen wrapper (always resolve outer <dialog> so footer Next/Submit buttons are included!)
       const sduiEasyApply = doc.querySelector('[data-sdui-screen*="EasyApply"]');
-      if (sduiEasyApply && isVisible(sduiEasyApply)) {
-        return sduiEasyApply.closest('dialog, [data-testid="dialog"], [role="dialog"]') || sduiEasyApply;
+      if (sduiEasyApply && isVisible(sduiEasyApply, true)) {
+        return sduiEasyApply.closest('dialog, [data-testid="dialog"], [role="dialog"], .artdeco-modal') || sduiEasyApply;
       }
 
       // 2. Classic Easy Apply containers
       const easyApplyModal = doc.querySelector(
         '.jobs-easy-apply-modal, [data-test-modal-id="easy-apply-modal"], div.jobs-easy-apply-content'
       );
-      if (easyApplyModal && isVisible(easyApplyModal)) {
-        return easyApplyModal.closest('dialog, div.artdeco-modal[role="dialog"], div[role="dialog"], [role="dialog"]') || easyApplyModal;
+      if (easyApplyModal && isVisible(easyApplyModal, true)) {
+        return easyApplyModal.closest('dialog, div.artdeco-modal[role="dialog"], div.artdeco-modal, div[role="dialog"], [role="dialog"]') || easyApplyModal;
       }
 
-      // 3. Any visible native <dialog> or ARIA dialog matching Easy Apply / application content
-      const dialogs = Array.from(doc.querySelectorAll('dialog[data-testid="dialog"], dialog, div.artdeco-modal[role="dialog"], div[role="dialog"], [role="dialog"]'));
+      // 3. Any visible native <dialog>, artdeco-modal, or ARIA dialog matching Easy Apply / confirmation / discard content
+      const dialogs = Array.from(doc.querySelectorAll(
+        'dialog[data-testid="dialog"], dialog, div.artdeco-modal, div[role="dialog"], [role="dialog"]'
+      ));
       for (const d of dialogs) {
-        if (!isVisible(d)) continue;
+        if (!isVisible(d, true)) continue;
         const hasEasyApplyContent = d.querySelector(
-          '[data-sdui-screen*="EasyApply"], .jobs-easy-apply-content, [data-easy-apply-next-button], .jobs-easy-apply-form-section, .jobs-easy-apply-footer, button[aria-label*="Submit application" i], button[aria-label*="Continue to next step" i]'
+          '[data-sdui-screen*="EasyApply"], .jobs-easy-apply-content, [data-easy-apply-next-button], .jobs-easy-apply-form-section, .jobs-easy-apply-footer, button[aria-label*="Submit application" i], button[aria-label*="Continue to next step" i], button[data-test-modal-close-btn], button[data-dialog-dismiss]'
         );
-        if (hasEasyApplyContent) return d;
         const text = (d.textContent || '').toLowerCase();
         if (
+          text.includes('application sent') ||
+          text.includes('your application was sent') ||
+          text.includes('application was submitted') ||
+          text.includes('save this application') ||
+          hasEasyApplyContent ||
           text.includes('easy apply') ||
           text.includes('apply to ') ||
-          text.includes('application sent') ||
-          text.includes('application was sent') ||
           text.includes('contact info') ||
           text.includes('resume') ||
           text.includes('screening questions')
@@ -245,6 +249,10 @@
         }
       }
       return null;
+    },
+
+    hasOpenModal(documentRef = document) {
+      return Boolean(this.getModal(documentRef));
     },
 
     checkCaptcha(documentRef = document) {
@@ -298,12 +306,13 @@
       return false;
     },
 
-    closeModal(documentRef = document) {
+    closeModal(documentRef = document, options = {}) {
       const doc = documentRef || document;
       const modal = this.getModal(doc);
+      const isSubmittedScreen = modal ? this.isApplicationSubmitted(modal, doc) : false;
 
       const clickDiscardIfPresent = () => {
-        const confirmBtns = Array.from(doc.querySelectorAll('dialog button, [data-testid="dialog"] button, div[role="dialog"] button, button')).filter(b => isVisible(b));
+        const confirmBtns = Array.from(doc.querySelectorAll('dialog button, [data-testid="dialog"] button, div.artdeco-modal button, div[role="dialog"] button, [role="dialog"] button, button')).filter(b => isVisible(b, true));
         const discardBtn = doc.querySelector('button[data-control-name="discard_application_confirm_btn"], button[data-test-dialog-primary-btn]') ||
           confirmBtns.find(b => (b.textContent || '').trim().toLowerCase() === 'discard');
         if (discardBtn) {
@@ -313,8 +322,52 @@
         return false;
       };
 
-      // 1. Check for Done / Not now buttons on success dialog first (supporting both <dialog> and div[role="dialog"])
-      const allDialogBtns = Array.from(doc.querySelectorAll('dialog button, [data-testid="dialog"] button, div[role="dialog"] button, [role="dialog"] button')).filter(b => isVisible(b));
+      // 1. If "Save this application? -> Discard" confirmation dialog is already open, click Discard immediately
+      if (clickDiscardIfPresent()) return true;
+
+      // 2. Find top-right Cross (X) Dismiss button FIRST across visible dialogs / artdeco modals
+      const modalRoot = modal || doc;
+      const modalRect = modal ? modal.getBoundingClientRect() : null;
+      const crossSelectors = [
+        'button[data-dialog-dismiss]',
+        'button.artdeco-modal__dismiss',
+        'button[data-test-modal-close-btn]',
+        'button[aria-label="Dismiss" i]',
+        'button[aria-label="Close" i]',
+        'button[aria-label*="dismiss" i]',
+        'button[aria-label*="close" i]'
+      ];
+      let crossBtn = null;
+      for (const sel of crossSelectors) {
+        try {
+          const cand = Array.from(modalRoot.querySelectorAll(sel)).find(b => isVisible(b, true));
+          if (cand) { crossBtn = cand; break; }
+        } catch (_) {}
+      }
+
+      // Positional top-right icon-only fallback inside modal header (handles SDUI "×" cross buttons without aria-label)
+      if (!crossBtn && modal) {
+        const headerBtns = Array.from(modal.querySelectorAll('button')).filter(b => isVisible(b, true));
+        crossBtn = headerBtns.find(b => {
+          const txt = (b.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          if (txt && !['x', '×', '✕', 'close', 'dismiss'].includes(txt)) return false;
+          if (!modalRect || modalRect.width === 0) return Boolean(b.querySelector('svg'));
+          const br = b.getBoundingClientRect();
+          return br.width > 0 && br.top <= modalRect.top + 95 && br.right >= modalRect.right - 95;
+        }) || null;
+      }
+
+      if (crossBtn && !options.preferDone) {
+        dispatchReactClick(crossBtn);
+        if (!isSubmittedScreen) {
+          setTimeout(() => { clickDiscardIfPresent(); }, 400);
+          setTimeout(() => { clickDiscardIfPresent(); }, 850);
+        }
+        return true;
+      }
+
+      // 3. Fallback to Done / Not now button (or if crossBtn wasn't found / retry requested Done)
+      const allDialogBtns = Array.from(doc.querySelectorAll('dialog button, [data-testid="dialog"] button, div.artdeco-modal button, div[role="dialog"] button, [role="dialog"] button')).filter(b => isVisible(b, true));
       const doneBtn = allDialogBtns.find(b => {
         const t = (b.textContent || '').trim().toLowerCase();
         const aria = (b.getAttribute('aria-label') || '').toLowerCase();
@@ -322,36 +375,19 @@
       });
       if (doneBtn) {
         dispatchReactClick(doneBtn);
-        return;
+        return true;
       }
 
-      // 2. If "Discard" confirmation dialog is already open, click Discard directly
-      if (clickDiscardIfPresent()) return;
-
-      // 3. Otherwise click Dismiss/Close button on active dialog (supports SDUI data-dialog-dismiss)
-      const safeCloseBtn = doc.querySelector(
-        'button[data-control-name="discard_application_confirm_btn"], button[data-test-modal-close-btn], button[data-dialog-dismiss], button[aria-label="Dismiss"], button.artdeco-modal__dismiss'
-      );
-      if (safeCloseBtn && isVisible(safeCloseBtn)) {
-        dispatchReactClick(safeCloseBtn);
-        setTimeout(() => { clickDiscardIfPresent(); }, 400);
-        setTimeout(() => { clickDiscardIfPresent(); }, 850);
-        return;
-      }
-
-      if (modal) {
-        const modalBtns = Array.from(modal.querySelectorAll('button')).filter(b => isVisible(b));
-        const dismissBtn = modal.querySelector('button[data-dialog-dismiss], button[aria-label="Dismiss"], button.artdeco-modal__dismiss') ||
-          modalBtns.find(b => {
-            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-            return aria.includes('dismiss') || aria.includes('close');
-          });
-        if (dismissBtn) {
-          dispatchReactClick(dismissBtn);
+      if (crossBtn) {
+        dispatchReactClick(crossBtn);
+        if (!isSubmittedScreen) {
           setTimeout(() => { clickDiscardIfPresent(); }, 400);
           setTimeout(() => { clickDiscardIfPresent(); }, 850);
         }
+        return true;
       }
+
+      return false;
     },
 
     uncheckFollowCompany(modalEl) {

@@ -875,13 +875,20 @@
         const currPaneTitle = extractPaneHeadingText(pane);
         const normCurr = normTitle(currPaneTitle);
 
-        const paneDirectMatch = isNumericId && Boolean(pane.querySelector(`a[href*="/jobs/view/${jobId}"]`));
-        const urlSwitched = isNumericId && currUrlJobId === String(jobId) && !alreadyOnSameUrl;
-        const titleChanged = normCurr && normPrev && normCurr !== normPrev;
-        const titleMatchedExpected = normCurr && normExpected && (normCurr.includes(normExpected) || normExpected.includes(normCurr));
-        const noPreviousContext = !normPrev && !prevUrlJobId;
+        const paneHref = pane.querySelector('a[href*="/jobs/view/"]')?.getAttribute('href') || '';
+        const paneIdMatch = paneHref.match(/\/jobs\/view\/(\d{6,14})/);
+        const currPaneJobId = paneIdMatch ? paneIdMatch[1] : null;
 
-        const switchedReady = alreadyOnSameUrl || paneDirectMatch || urlSwitched || titleChanged || titleMatchedExpected || noPreviousContext;
+        const paneDirectMatch = isNumericId && currPaneJobId === String(jobId);
+        const paneShowsDifferentJob = isNumericId && currPaneJobId && currPaneJobId !== String(jobId);
+        const urlSwitched = isNumericId && currUrlJobId === String(jobId) && !alreadyOnSameUrl;
+        const titleChanged = !paneShowsDifferentJob && Boolean(normCurr && normPrev && normCurr !== normPrev);
+        const titleMatchedExpected = !paneShowsDifferentJob && Boolean(
+          normCurr && normExpected && normExpected !== normPrev && (normCurr.includes(normExpected) || normExpected.includes(normCurr))
+        );
+        const noPreviousContext = !paneShowsDifferentJob && !normPrev && !prevUrlJobId;
+
+        const switchedReady = (alreadyOnSameUrl && !paneShowsDifferentJob) || paneDirectMatch || urlSwitched || titleChanged || titleMatchedExpected || noPreviousContext;
 
         const desc = findDescriptionContainer(pane);
         const hasActionBtn = Boolean(
@@ -909,6 +916,47 @@
       desc: finalPane ? findDescriptionContainer(finalPane) : null,
       switched: false
     };
+  }
+
+  async function waitAndCloseEasyApplyModals(maxWaitMs = 7000, waitForConfirmation = false) {
+    const start = Date.now();
+    let sawSubmittedPopup = false;
+    let closeAttempts = 0;
+
+    while (Date.now() - start < maxWaitMs) {
+      const ff = window.LinkedInAutoFormFiller;
+      if (!ff) return true;
+
+      const modal = ff.getModal?.();
+      const submitted = ff.isApplicationSubmitted?.(modal);
+      if (submitted) sawSubmittedPopup = true;
+
+      if (modal) {
+        closeAttempts++;
+        const clicked = ff.closeModal?.(document, { preferDone: closeAttempts >= 4 });
+        if (clicked) {
+          log(submitted
+            ? 'Closed "Application sent" popup via top-right cross button.'
+            : 'Dismissing open Easy Apply modal...', 'info');
+        }
+        await sleep(550);
+        if (!ff.hasOpenModal?.() && (!waitForConfirmation || sawSubmittedPopup || Date.now() - start >= 2400)) {
+          await sleep(450);
+          if (!ff.hasOpenModal?.()) return true;
+        }
+        continue;
+      }
+
+      // If no modal is visible right after clicking Submit, wait briefly in case "Application sent" animation is still mounting
+      if (waitForConfirmation && !sawSubmittedPopup && (Date.now() - start) < 2200) {
+        await sleep(350);
+        continue;
+      }
+
+      return true;
+    }
+
+    return !(window.LinkedInAutoFormFiller?.hasOpenModal?.());
   }
 
   async function executeEasyApplyFlow(profile, settings, applyBtn = null) {
@@ -943,7 +991,7 @@
 
     while (stepCount < maxSteps) {
       if (isHalted) {
-        try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+        await waitAndCloseEasyApplyModals(3000, false);
         return { success: false, reason: 'halted' };
       }
       stepCount++;
@@ -952,7 +1000,7 @@
       if (!currentModal || !document.contains(currentModal)) {
         if (window.LinkedInAutoFormFiller?.isApplicationSubmitted()) {
           log('🎉 Application submitted successfully!', 'success');
-          try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+          await waitAndCloseEasyApplyModals(6000, false);
           return { success: true };
         }
         await sleep(1200);
@@ -974,8 +1022,7 @@
       // Check if already on submitted confirmation
       if (window.LinkedInAutoFormFiller?.isApplicationSubmitted(currentModal)) {
         log('🎉 Confirmation detected: Application submitted!', 'success');
-        await sleep(1000);
-        try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+        await waitAndCloseEasyApplyModals(6000, false);
         return { success: true };
       }
 
@@ -1020,9 +1067,7 @@
       const advRes = await window.LinkedInAutoFormFiller?.advanceOrSubmit(currentModal, settings);
       if (advRes?.action === 'submitted') {
         log('Clicked Submit application button! Waiting for confirmation...', 'info');
-        await sleep(2200);
-        try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
-        await sleep(500);
+        await waitAndCloseEasyApplyModals(7500, true);
         return { success: true };
       } else if (advRes?.action === 'review_pause') {
         log('⏸️ Auto-Submit disabled: paused on Review step for manual submit.', 'info');
@@ -1037,7 +1082,7 @@
           }
           if (window.LinkedInAutoFormFiller?.isApplicationSubmitted(activeModal)) {
             isStalledForUser = false;
-            try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+            await waitAndCloseEasyApplyModals(6000, false);
             return { success: true };
           }
         }
@@ -1049,7 +1094,7 @@
         const afterModal = window.LinkedInAutoFormFiller?.getModal();
         if (!afterModal || window.LinkedInAutoFormFiller?.isApplicationSubmitted(afterModal)) {
           log('🎉 Application submitted successfully!', 'success');
-          try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+          await waitAndCloseEasyApplyModals(7500, true);
           return { success: true };
         }
 
@@ -1059,8 +1104,7 @@
           consecutiveUnchanged++;
           log(`⚠️ Form step validation stalled (${errors[0] || 'step unchanged'}). Attempt ${consecutiveUnchanged}/2.`, 'warning');
           if (consecutiveUnchanged >= 2) {
-            try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
-            await sleep(600);
+            await waitAndCloseEasyApplyModals(3500, false);
             return { success: false, reason: 'unresolved_fields' };
           }
         } else {
@@ -1070,8 +1114,7 @@
         consecutiveUnchanged++;
         if (consecutiveUnchanged >= 2) {
           log('⚠️ Could not find Next/Submit button in Easy Apply modal. Closing & saving.', 'warning');
-          try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
-          await sleep(600);
+          await waitAndCloseEasyApplyModals(3500, false);
           return { success: false, reason: 'unresolved_fields' };
         }
         await sleep(1200);
@@ -1079,12 +1122,11 @@
     }
 
     if (window.LinkedInAutoFormFiller?.isApplicationSubmitted()) {
-      try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+      await waitAndCloseEasyApplyModals(6000, false);
       return { success: true };
     }
 
-    try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
-    await sleep(600);
+    await waitAndCloseEasyApplyModals(3500, false);
     return { success: false, reason: 'max_steps_exceeded' };
   }
 
@@ -1183,20 +1225,23 @@
     return 1;
   }
 
+  function isScrollableY(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    try {
+      if (el.scrollHeight <= el.clientHeight + 20 || el.clientHeight <= 150) return false;
+      const oy = window.getComputedStyle(el).overflowY;
+      return oy === 'auto' || oy === 'scroll' || oy === 'overlay' || el.classList.contains('scaffold-layout__list');
+    } catch (_) {
+      return false;
+    }
+  }
+
   function findScrollableAncestor(el, detailsPane = null) {
     if (!el) return null;
-    let p = el.parentElement;
+    let p = el;
     while (p && p !== document.body && p !== document.documentElement) {
-      if (p.scrollHeight > p.clientHeight + 20 && p.clientHeight > 150) {
-        // Avoid picking an outer wrapper that spans across the entire page if there is a narrower inner list scroller,
-        // or avoid picking the details pane itself
-        if (!detailsPane || !detailsPane.contains(p)) {
-          const style = window.getComputedStyle(p);
-          const oy = style.overflowY;
-          if (oy === 'auto' || oy === 'scroll' || oy === 'overlay' || p.classList.contains('scaffold-layout__list')) {
-            return p;
-          }
-        }
+      if ((!detailsPane || !detailsPane.contains(p)) && isScrollableY(p)) {
+        return p;
       }
       p = p.parentElement;
     }
@@ -1206,12 +1251,14 @@
   function getJobListContainer() {
     const detailsPane = getDetailsPane();
 
-    // 1. Modern SDUI LazyColumn left list container
+    // 1. Modern SDUI LazyColumn left list container (check self, descendants, and ancestors)
     const sduiListCol = document.querySelector('div[data-testid="lazy-column"][componentkey="SearchResultsMainContent"]');
     if (sduiListCol) {
-      if (sduiListCol.scrollHeight > sduiListCol.clientHeight + 20) return sduiListCol;
+      if (isScrollableY(sduiListCol)) return sduiListCol;
       const ancestorScroller = findScrollableAncestor(sduiListCol, detailsPane);
       if (ancestorScroller) return ancestorScroller;
+      const innerScroller = Array.from(sduiListCol.querySelectorAll('div')).find(isScrollableY);
+      if (innerScroller) return innerScroller;
       return sduiListCol;
     }
 
@@ -1922,11 +1969,13 @@
     let consecutiveNoNewCards = 0;
     let scrollCycles = 0;
     const MAX_PAGE_CYCLES = 40; // Maximum scrolling passes per page (sufficient for 25+ cards)
+    const MAX_CARDS_PER_PAGE = 60;
+    let cardsEvaluatedLoop = 0;
 
     const initialCards = getRenderedJobCards();
     log(`📋 Page ${pageNum}: Detected ${initialCards.length} initial job cards at top.`, 'info');
 
-    while (!isHalted && scrollCycles < MAX_PAGE_CYCLES) {
+    while (!isHalted && scrollCycles < MAX_PAGE_CYCLES && cardsEvaluatedLoop < MAX_CARDS_PER_PAGE) {
       // 1. Check if session has been stopped or capped
       const freshData = await chrome.storage.local.get(['autoApplySession']);
       if (!freshData.autoApplySession?.isRunning) {
@@ -1940,75 +1989,77 @@
         break;
       }
 
-      // 2. Query all job cards currently rendered in DOM
-      const rawCards = getRenderedJobCards();
+      // Guard: Never interact with background cards while an Easy Apply / Application sent modal is covering the page
+      if (window.LinkedInAutoFormFiller?.hasOpenModal?.()) {
+        await waitAndCloseEasyApplyModals(5000, false);
+      }
 
-      // 3. Find cards not yet processed on this page
-      const unprocessed = [];
+      // 2. Always query LIVE DOM cards so post-apply React re-renders never leave stale detached elements
+      let rawCards = getRenderedJobCards();
+      if (rawCards.length === 0 && cardsEvaluatedLoop > 0) {
+        await sleep(600);
+        rawCards = getRenderedJobCards();
+      }
+
+      // 3. Pick ONLY the NEXT unprocessed live card (one-by-one from top to bottom!)
+      let nextItem = null;
       for (const card of rawCards) {
         const jid = extractCardJobId(card);
         const cardKey = jid ? String(jid) : (extractCardFallbackKey(card) || '');
         if (cardKey && !processedThisPage.has(cardKey)) {
-          unprocessed.push({ card, cardKey });
+          nextItem = { card, cardKey };
+          break;
         }
       }
 
-      // 4. Process all newly rendered cards in this scroll segment
-      if (unprocessed.length > 0) {
+      // 4. Evaluate that next card cleanly, then loop back to re-query live DOM for the next card below it
+      if (nextItem) {
         consecutiveNoNewCards = 0;
-        for (const item of unprocessed) {
-          if (isHalted) break;
+        processedThisPage.add(nextItem.cardKey);
+        cardsEvaluatedLoop++;
 
-          processedThisPage.add(item.cardKey);
-
-          const checkData = await chrome.storage.local.get(['autoApplySession']);
-          if (!checkData.autoApplySession?.isRunning) {
-            isHalted = true;
-            break;
+        try {
+          const status = await processJobCard(nextItem.card, profile, settings);
+          if (status !== 'already_processed') {
+            await humanDelay(settings.stepDelayMs || 1000);
           }
-          const checkStats = checkData.autoApplySession?.stats || {};
-          if (maxJobs > 0 && ((checkStats.applied || 0) + (checkStats.saved || 0)) >= maxJobs) {
-            isHalted = true;
-            break;
-          }
-
-          try {
-            const status = await processJobCard(item.card, profile, settings);
-            if (status !== 'already_processed') {
-              await humanDelay(settings.stepDelayMs || 1000);
-            }
-          } catch (cardErr) {
-            log(`⚠️ Error evaluating card: ${cardErr.message}. Skipping to next job...`, 'warning');
-            chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'unrecognized' } }).catch(() => {});
-            try { item.card.style.outline = ''; } catch (_) {}
-          }
+        } catch (cardErr) {
+          log(`⚠️ Error evaluating card: ${cardErr.message}. Skipping to next job...`, 'warning');
+          chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'unrecognized' } }).catch(() => {});
+          try { nextItem.card.style.outline = ''; } catch (_) {}
         }
-      } else {
-        consecutiveNoNewCards++;
+        continue;
       }
 
+      // No unprocessed cards left in currently mounted chunk — scroll down to load more / reach pagination
+      consecutiveNoNewCards++;
       if (isHalted) break;
 
-      // 5. Check if bottom of container has been reached
       const activeContainer = getJobListContainer();
+      const hasSplitLeftCol = Boolean(document.querySelector('[componentkey="SearchResultsMainContent"]'));
+      const pagVisible = Boolean(
+        Array.from(document.querySelectorAll('[data-testid="pagination-controls-list"], [data-testid="pagination-controls-next-button-visible"], .artdeco-pagination'))
+          .find(el => isElementVisible(el))
+      );
+
       let isAtBottom = false;
-      if (activeContainer && activeContainer !== window && activeContainer.scrollHeight > activeContainer.clientHeight) {
+      if (activeContainer && activeContainer !== window && activeContainer.scrollHeight > activeContainer.clientHeight + 20) {
         isAtBottom = (activeContainer.scrollTop + activeContainer.clientHeight) >= (activeContainer.scrollHeight - 80);
-      } else {
+      } else if (!hasSplitLeftCol && rawCards.length === 0) {
         const scrollY = window.scrollY || document.documentElement?.scrollTop || document.body?.scrollTop || 0;
         const innerH = window.innerHeight;
         const totalH = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
         isAtBottom = (scrollY + innerH) >= (totalH - 120);
       }
 
-      // Only finish the page if we have done at least 2 scroll cycles and have reached bottom with no new cards
-      if (scrollCycles >= 2 && isAtBottom && consecutiveNoNewCards >= 2) {
+      if (scrollCycles >= 2 && (isAtBottom || pagVisible) && consecutiveNoNewCards >= 2) {
         break;
       }
 
-      // 6. Scroll down the list container to trigger lazy rendering of next card chunk
       scrollCycles++;
       const prevScroll = (activeContainer && activeContainer !== window && activeContainer.scrollTop) ? activeContainer.scrollTop : (window.scrollY || 0);
+      const prevLastTop = rawCards.length > 0 ? rawCards[rawCards.length - 1].getBoundingClientRect().top : null;
+
       if (activeContainer && activeContainer !== window) {
         if (activeContainer.scrollBy) {
           activeContainer.scrollBy({ top: 400, behavior: 'smooth' });
@@ -2016,7 +2067,9 @@
           activeContainer.scrollTop += 400;
         }
       }
-      try { window.scrollBy({ top: 400, behavior: 'smooth' }); } catch (_) {}
+      if (!hasSplitLeftCol) {
+        try { window.scrollBy({ top: 400, behavior: 'smooth' }); } catch (_) {}
+      }
 
       if (rawCards.length > 0) {
         try {
@@ -2026,11 +2079,20 @@
 
       await sleep(1200);
 
-      // If scroll didn't move (reached end of scrollable area)
       const currScroll = (activeContainer && activeContainer !== window && activeContainer.scrollTop) ? activeContainer.scrollTop : (window.scrollY || 0);
-      if (currScroll === prevScroll && unprocessed.length === 0) {
+      const currCardsAfterScroll = getRenderedJobCards();
+      const hasNewUnprocessed = currCardsAfterScroll.some(c => {
+        const k = extractCardJobId(c) || extractCardFallbackKey(c) || '';
+        return k && !processedThisPage.has(String(k));
+      });
+      const currLastTop = rawCards.length > 0 && document.contains(rawCards[rawCards.length - 1])
+        ? rawCards[rawCards.length - 1].getBoundingClientRect().top
+        : null;
+      const movedVisually = prevLastTop !== null && currLastTop !== null && Math.abs(currLastTop - prevLastTop) > 10;
+
+      if (!hasNewUnprocessed && currScroll === prevScroll && !movedVisually) {
         consecutiveNoNewCards++;
-        if (consecutiveNoNewCards >= 2 && scrollCycles >= 2) break;
+        if (consecutiveNoNewCards >= 3 && scrollCycles >= 2) break;
       }
     }
 
