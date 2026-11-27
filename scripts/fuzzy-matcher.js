@@ -175,27 +175,42 @@
 
     extractFieldLabel(container, inputEl) {
       let rawText = '';
-      const parentContainer = container || (inputEl ? inputEl.closest('.fb-dash-form-element, .jobs-easy-apply-form-element, .artdeco-form-element, fieldset, div[role="group"]') : null);
+      const doc = (inputEl && inputEl.ownerDocument) || document;
+      const closestField = inputEl ? inputEl.closest('.fb-dash-form-element, .jobs-easy-apply-form-element, .artdeco-form-element, fieldset, div[role="group"], div[data-test-form-element]') : null;
+      const parentContainer = closestField || container || null;
 
-      if (inputEl && inputEl.id && parentContainer) {
-        const labelEl = parentContainer.querySelector(`label[for="${this.escapeId(inputEl.id)}"]`);
-        if (labelEl) rawText = labelEl.textContent;
+      if (inputEl && inputEl.id) {
+        try {
+          const escaped = this.escapeId(inputEl.id);
+          const labelEl = (parentContainer && parentContainer.querySelector(`label[for="${escaped}"]`)) ||
+                          doc.querySelector(`label[for="${escaped}"]`);
+          if (labelEl) rawText = labelEl.textContent;
+        } catch (_) {}
       }
 
-      if (!rawText && parentContainer) {
-        const legendEl = parentContainer.querySelector('legend, .fb-dash-form-element__label, .artdeco-form-element__label, label');
+      if (!rawText && closestField) {
+        const legendEl = closestField.querySelector('legend, .fb-dash-form-element__label, .artdeco-form-element__label, label');
         if (legendEl) rawText = legendEl.textContent;
+      }
+
+      if (!rawText && inputEl) {
+        const wrappingLabel = inputEl.closest('label');
+        if (wrappingLabel) rawText = wrappingLabel.textContent;
       }
 
       if (!rawText && inputEl) {
         if (inputEl.getAttribute('aria-label')) {
           rawText = inputEl.getAttribute('aria-label');
         } else if (inputEl.getAttribute('aria-labelledby')) {
-          const labelId = inputEl.getAttribute('aria-labelledby');
-          const doc = inputEl.ownerDocument || document;
-          const labelEl = doc.getElementById(labelId);
-          if (labelEl) rawText = labelEl.textContent;
+          const labelIds = inputEl.getAttribute('aria-labelledby').split(/\s+/).filter(Boolean);
+          const textParts = labelIds.map(id => doc.getElementById(id)?.textContent?.trim()).filter(Boolean);
+          if (textParts.length > 0) rawText = textParts.join(' ');
         }
+      }
+
+      if (!rawText && parentContainer && parentContainer.getAttribute('role') !== 'dialog') {
+        const fallbackLabel = parentContainer.querySelector('legend, .fb-dash-form-element__label, .artdeco-form-element__label, label');
+        if (fallbackLabel) rawText = fallbackLabel.textContent;
       }
 
       if (!rawText && inputEl) {

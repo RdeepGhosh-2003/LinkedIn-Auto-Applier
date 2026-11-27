@@ -228,8 +228,6 @@ async function handleStartAutoApply(customSettings) {
     ? `role [1/${queryQueue.length}: "${currentQuery}"] (Queue: ${queryQueue.join(', ')})`
     : `"${currentQuery}"`;
 
-  await appendSessionLog(`🚀 Auto-Apply launched for ${queueLabel} ${targetLocLabel} (Filter: Last 24 Hours)`, 'info');
-
   const [currentActive] = await chrome.tabs.query({ active: true, currentWindow: true });
   const isCurrentActiveLinkedIn = currentActive?.url && currentActive.url.includes('linkedin.com');
   let targetTab = null;
@@ -237,16 +235,13 @@ async function handleStartAutoApply(customSettings) {
   if (isCurrentActiveLinkedIn) {
     targetTab = currentActive;
     await chrome.tabs.update(targetTab.id, { url: searchUrl, active: true });
-    await appendSessionLog(`Navigating active LinkedIn tab #${targetTab.id}...`, 'info');
   } else {
     const tabs = await chrome.tabs.query({ url: '*://*.linkedin.com/*' });
     if (tabs.length > 0) {
       targetTab = tabs[0];
       await chrome.tabs.update(targetTab.id, { url: searchUrl, active: true });
-      await appendSessionLog(`Navigating existing LinkedIn tab #${targetTab.id}...`, 'info');
     } else {
       targetTab = await chrome.tabs.create({ url: searchUrl, active: true });
-      await appendSessionLog(`Opened new LinkedIn tab #${targetTab.id}...`, 'info');
     }
   }
 
@@ -310,6 +305,8 @@ async function handleStartAutoApply(customSettings) {
     sessionLogs: [],
     analyticsHistory: history
   });
+
+  await appendSessionLog(`🚀 Auto-Apply launched for ${queueLabel} ${targetLocLabel} (Tab #${targetTab.id})`, 'info');
 
   chrome.runtime.sendMessage({ action: 'SESSION_STARTED', session: newSession }).catch(() => {});
   return { success: true, tabId: targetTab.id };
@@ -405,10 +402,15 @@ async function handleJobApplied(job) {
       appliedAt: new Date().toLocaleString()
     };
 
-    list.unshift(jobItem);
-    await chrome.storage.local.set({ appliedJobs: list });
-    await updateSessionStats({ applied: 1 });
-    await appendSessionLog(`🎉 Successfully applied to: "${jobItem.title}" at "${jobItem.company}"`, 'success');
+    const existingIndex = list.findIndex(item => (jobItem.id && item.id === jobItem.id) || (jobItem.url && item.url === jobItem.url));
+    if (existingIndex === -1) {
+      list.unshift(jobItem);
+      await chrome.storage.local.set({ appliedJobs: list });
+      await updateSessionStats({ applied: 1 });
+      await appendSessionLog(`🎉 Successfully applied to: "${jobItem.title}" at "${jobItem.company}"`, 'success');
+    } else {
+      await appendSessionLog(`ℹ️ Already recorded application for: "${jobItem.title}" at "${jobItem.company}"`, 'info');
+    }
     return { success: true, appliedCount: list.length };
   } catch (err) {
     return { success: false, error: err.message };

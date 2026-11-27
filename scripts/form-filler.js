@@ -91,10 +91,29 @@
     if (typeof element.click === 'function') element.click();
   }
 
+  function cssEscape(id) {
+    if (!id) return '';
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      return CSS.escape(String(id));
+    }
+    return String(id).replace(/([!"#$%&'()*+,./:;<=>?@[\\\]^`{|}~])/g, '\\$1');
+  }
+
+  function findLabelForControl(root, control) {
+    if (!root || !control) return null;
+    if (control.id) {
+      try {
+        const byFor = root.querySelector(`label[for="${cssEscape(control.id)}"]`);
+        if (byFor) return byFor;
+      } catch (_) {}
+    }
+    return control.closest('label') || null;
+  }
+
   function dispatchReactRadio(radio) {
     if (!radio) return;
     setNativeChecked(radio, true);
-    const label = radio.closest('label') || (radio.id ? document.querySelector(`label[for="${radio.id}"]`) : null);
+    const label = findLabelForControl(radio.ownerDocument || document, radio);
     if (label) dispatchReactClick(label);
     dispatchReactClick(radio);
     radio.dispatchEvent(new Event('input', { bubbles: true }));
@@ -143,16 +162,47 @@
     return false;
   }
 
+  function setReactCheckbox(cb, desiredState) {
+    if (!cb || cb.checked === desiredState) return false;
+    if (typeof cb.click === 'function') {
+      cb.click();
+    }
+    if (cb.checked !== desiredState) {
+      setNativeChecked(cb, desiredState);
+      cb.dispatchEvent(new Event('input', { bubbles: true }));
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    return cb.checked === desiredState;
+  }
+
   function isVisible(el) {
     if (!el) return false;
     try {
       const style = window.getComputedStyle(el);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+      if (style.display === 'contents') {
+        const child = el.querySelector('a, button, div, span, form') || el.firstElementChild;
+        return child ? isVisible(child) : true;
+      }
       if (el.offsetWidth > 0 || el.offsetHeight > 0) return true;
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) return true;
+      const clientRects = el.getClientRects();
+      if (clientRects && clientRects.length > 0 && clientRects[0].width > 0) return true;
     } catch (_) {}
     return false;
+  }
+
+  function extractNumericString(val) {
+    if (val === undefined || val === null) return '';
+    const match = String(val).match(/\d+(?:\.\d+)?/);
+    return match ? match[0] : '';
+  }
+
+  function expectsNumericValue(input, lowerLabel = '') {
+    if (!input) return false;
+    if (input.type === 'number' || input.inputMode === 'numeric' || input.inputMode === 'decimal') return true;
+    return /\b(years|how many|number of|numeric|whole number|in days|days|months|ctc|salary|lpa|compensation)\b/i.test(lowerLabel);
   }
 
   const FormFiller = {
@@ -234,31 +284,47 @@
       const doc = documentRef || document;
       const modal = this.getModal(doc);
 
-      // 1. Check for Done / Dismiss button on success modal
-      const doneBtn = doc.querySelector(
-        'button[aria-label="Dismiss"], button[data-control-name="discard_application_confirm_btn"], button.artdeco-modal__dismiss, button[data-test-modal-close-btn], button:has(span.artdeco-button__text:contains("Done"))'
-      );
+      // 1. Check for Done / Dismiss buttons on success or application modal without invalid CSS pseudo-selectors
+      const allDialogBtns = Array.from(doc.querySelectorAll('div[role="dialog"] button')).filter(b => isVisible(b));
+      const doneBtn = allDialogBtns.find(b => {
+        const t = (b.textContent || '').trim().toLowerCase();
+        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+        return t === 'done' || t === 'not now' || aria.includes('done');
+      });
       if (doneBtn) {
         dispatchReactClick(doneBtn);
         return;
       }
 
-      // Check for any visible button with text "Done"
-      const allButtons = Array.from(doc.querySelectorAll('div[role="dialog"] button')).filter(b => isVisible(b));
-      const textDone = allButtons.find(b => (b.textContent || '').trim().toLowerCase() === 'done');
-      if (textDone) {
-        dispatchReactClick(textDone);
+      const safeCloseBtn = doc.querySelector(
+        'button[data-control-name="discard_application_confirm_btn"], button[data-test-modal-close-btn], button[aria-label="Dismiss"], button.artdeco-modal__dismiss'
+      );
+      if (safeCloseBtn) {
+        dispatchReactClick(safeCloseBtn);
+        setTimeout(() => {
+          const confirmBtns = Array.from(doc.querySelectorAll('button')).filter(b => isVisible(b));
+          const discardBtn = doc.querySelector('button[data-control-name="discard_application_confirm_btn"], button[data-test-dialog-primary-btn]') ||
+            confirmBtns.find(b => (b.textContent || '').trim().toLowerCase() === 'discard');
+          if (discardBtn) dispatchReactClick(discardBtn);
+        }, 350);
         return;
       }
 
       if (modal) {
-        const dismissBtn = modal.querySelector('button[aria-label="Dismiss"], button.artdeco-modal__dismiss');
+        const modalBtns = Array.from(modal.querySelectorAll('button')).filter(b => isVisible(b));
+        const dismissBtn = modal.querySelector('button[aria-label="Dismiss"], button.artdeco-modal__dismiss') ||
+          modalBtns.find(b => {
+            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+            return aria.includes('dismiss') || aria.includes('close');
+          });
         if (dismissBtn) {
           dispatchReactClick(dismissBtn);
           setTimeout(() => {
-            const discardBtn = doc.querySelector('button[data-control-name="discard_application_confirm_btn"], button[data-test-dialog-primary-btn]');
+            const confirmBtns = Array.from(doc.querySelectorAll('button')).filter(b => isVisible(b));
+            const discardBtn = doc.querySelector('button[data-control-name="discard_application_confirm_btn"], button[data-test-dialog-primary-btn]') ||
+              confirmBtns.find(b => (b.textContent || '').trim().toLowerCase() === 'discard');
             if (discardBtn) dispatchReactClick(discardBtn);
-          }, 300);
+          }, 350);
         }
       }
     },
@@ -267,15 +333,38 @@
       if (!modalEl) return;
       const checkboxes = Array.from(modalEl.querySelectorAll('input[type="checkbox"]'));
       for (const cb of checkboxes) {
-        const labelEl = modalEl.querySelector(`label[for="${cb.id}"]`) || cb.closest('label') || cb.closest('div');
+        const labelEl = findLabelForControl(modalEl, cb) || cb.closest('div');
         const text = (labelEl ? labelEl.textContent : '').toLowerCase();
         if (text.includes('follow') && cb.checked) {
-          setNativeChecked(cb, false);
-          dispatchReactClick(cb);
-          cb.dispatchEvent(new Event('change', { bubbles: true }));
+          setReactCheckbox(cb, false);
           console.log('[FormFiller] Unchecked "Follow company" box.');
         }
       }
+    },
+
+    getValidationErrors(modalEl) {
+      if (!modalEl) return [];
+      const errEls = Array.from(modalEl.querySelectorAll(
+        '.artdeco-inline-feedback--error, [data-test-form-element-error-message], .fb-dash-form-element__error-field, [role="alert"]'
+      )).filter(el => isVisible(el));
+      return errEls.map(el => (el.textContent || '').trim()).filter(Boolean);
+    },
+
+    getStepSignature(modalEl) {
+      if (!modalEl) return '';
+      const heading = Array.from(modalEl.querySelectorAll('h2, h3, legend, .t-16, .jobs-easy-apply-form-section__grouping-title'))
+        .slice(0, 6)
+        .map(el => (el.textContent || '').trim())
+        .filter(Boolean)
+        .join('|');
+      const progress = modalEl.querySelector('progress')?.value ?? modalEl.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow') ?? '';
+      const fieldCount = modalEl.querySelectorAll('input, select, textarea').length;
+      const btns = Array.from(modalEl.querySelectorAll('button'))
+        .filter(isVisible)
+        .map(b => (b.textContent || '').trim())
+        .filter(Boolean)
+        .join(',');
+      return `${progress}::${fieldCount}::${heading}::${btns}`;
     },
 
     fillCurrentStep(profile, settings = {}) {
@@ -301,53 +390,61 @@
       for (const container of targetContainers) {
         // 1. Radios
         const radios = Array.from(container.querySelectorAll('input[type="radio"]'));
-        if (radios.length > 0) {
-          if (!radios.some(r => processedInputs.has(r))) {
-            radios.forEach(r => processedInputs.add(r));
-            const anyChecked = radios.some(r => r.checked);
-            if (!anyChecked) {
-              const legend = matcher ? matcher.extractFieldLabel(container, radios[0]) : '';
-              const match = matcher ? matcher.findBestMatch(legend, profile, profile.screening) : null;
-              let targetVal = match ? String(match.value).toLowerCase() : null;
+        if (radios.length > 0 && !radios.some(r => processedInputs.has(r))) {
+          radios.forEach(r => processedInputs.add(r));
+          const anyChecked = radios.some(r => r.checked);
+          if (!anyChecked) {
+            const legend = matcher ? matcher.extractFieldLabel(container, radios[0]) : '';
+            const match = matcher ? matcher.findBestMatch(legend, profile, profile.screening) : null;
+            let targetVal = match ? String(match.value).toLowerCase().trim() : null;
 
-              if (targetVal === 'true') targetVal = 'yes';
-              if (targetVal === 'false') targetVal = 'no';
+            if (targetVal === 'true') targetVal = 'yes';
+            if (targetVal === 'false') targetVal = 'no';
 
-              if (!targetVal) {
-                const lowerLeg = legend.toLowerCase();
-                if (lowerLeg.includes('authorized to work') || lowerLeg.includes('legally authorized') || lowerLeg.includes('legal right')) targetVal = 'yes';
-                else if (lowerLeg.includes('sponsorship')) targetVal = 'no';
-                else if (lowerLeg.includes('relocate') || lowerLeg.includes('commute')) targetVal = 'yes';
-                else if (lowerLeg.includes('background check') || lowerLeg.includes('drug test') || lowerLeg.includes('agreement')) targetVal = 'yes';
-                else if (lowerLeg.includes('serving notice') || lowerLeg.includes('notice period')) targetVal = 'yes';
-                else if (lowerLeg.includes('degree') || lowerLeg.includes('bachelor') || lowerLeg.includes('graduation')) targetVal = 'yes';
-                else if (lowerLeg.includes('experience') || lowerLeg.includes('proficient') || lowerLeg.includes('comfortable') || lowerLeg.includes('familiar')) targetVal = 'yes';
-              }
+            const radioLabels = radios.map(radio =>
+              ((findLabelForControl(container, radio)?.textContent) || radio.value || '').trim().toLowerCase()
+            );
+            const hasBooleanRadios = radioLabels.some(l => l === 'yes' || l.startsWith('yes ')) &&
+                                     radioLabels.some(l => l === 'no' || l.startsWith('no '));
 
-              if (targetVal) {
-                let bestRadio = null;
-                let maxScore = -1;
-                radios.forEach(radio => {
-                  const rLabel = container.querySelector(`label[for="${matcher?.escapeId(radio.id || '')}"]`)?.textContent || radio.value || '';
-                  const score = matcher ? matcher.calculateSimilarity(rLabel, targetVal) : (rLabel.toLowerCase().includes(targetVal) ? 1 : 0);
-                  if (score > maxScore) {
-                    maxScore = score;
-                    bestRadio = radio;
-                  }
-                });
+            // Translate numeric values (e.g. "1" from screening keyword "experience") when question has Yes/No options
+            if (targetVal && hasBooleanRadios && /^\d+(?:\.\d+)?$/.test(targetVal)) {
+              targetVal = parseFloat(targetVal) > 0 ? 'yes' : 'no';
+            }
 
-                if (bestRadio && maxScore >= 0.35) {
-                  dispatchReactRadio(bestRadio);
-                  filled++;
-                } else {
-                  unhandledRequired.push({ type: 'radio', label: legend, element: container });
+            if (!targetVal) {
+              const lowerLeg = legend.toLowerCase();
+              if (lowerLeg.includes('authorized to work') || lowerLeg.includes('legally authorized') || lowerLeg.includes('legal right')) targetVal = 'yes';
+              else if (lowerLeg.includes('sponsorship')) targetVal = 'no';
+              else if (lowerLeg.includes('relocate') || lowerLeg.includes('commute')) targetVal = 'yes';
+              else if (lowerLeg.includes('background check') || lowerLeg.includes('drug test') || lowerLeg.includes('agreement') || lowerLeg.includes('terms') || lowerLeg.includes('consent')) targetVal = 'yes';
+              else if (lowerLeg.includes('serving notice') || lowerLeg.includes('notice period')) targetVal = 'yes';
+              else if (lowerLeg.includes('degree') || lowerLeg.includes('bachelor') || lowerLeg.includes('graduation')) targetVal = 'yes';
+              else if (lowerLeg.includes('experience') || lowerLeg.includes('proficient') || lowerLeg.includes('comfortable') || lowerLeg.includes('familiar')) targetVal = 'yes';
+            }
+
+            if (targetVal) {
+              let bestRadio = null;
+              let maxScore = -1;
+              radios.forEach((radio, idx) => {
+                const rLabel = radioLabels[idx];
+                const score = matcher ? matcher.calculateSimilarity(rLabel, targetVal) : (rLabel.includes(targetVal) ? 1 : 0);
+                if (score > maxScore) {
+                  maxScore = score;
+                  bestRadio = radio;
                 }
+              });
+
+              if (bestRadio && maxScore >= 0.35) {
+                dispatchReactRadio(bestRadio);
+                filled++;
               } else {
                 unhandledRequired.push({ type: 'radio', label: legend, element: container });
               }
+            } else {
+              unhandledRequired.push({ type: 'radio', label: legend, element: container });
             }
           }
-          continue;
         }
 
         // 2. Selects
@@ -360,9 +457,15 @@
               const match = matcher ? matcher.findBestMatch(label, profile, profile.screening) : null;
               let targetVal = match && match.value !== undefined ? String(match.value) : null;
 
+              const optTexts = Array.from(select.options).map(o => (o.textContent || '').trim().toLowerCase());
+              const hasBooleanOptions = optTexts.some(t => t === 'yes') && optTexts.some(t => t === 'no');
+              if (targetVal && hasBooleanOptions && /^\d+(?:\.\d+)?$/.test(targetVal.trim())) {
+                targetVal = parseFloat(targetVal) > 0 ? 'Yes' : 'No';
+              }
+
               if (!targetVal) {
                 const lowerLabel = label.toLowerCase();
-                if (lowerLabel.includes('authorized') || lowerLabel.includes('eligible') || lowerLabel.includes('commute') || lowerLabel.includes('relocate') || lowerLabel.includes('degree') || lowerLabel.includes('experience')) {
+                if (lowerLabel.includes('authorized') || lowerLabel.includes('eligible') || lowerLabel.includes('commute') || lowerLabel.includes('relocate') || lowerLabel.includes('degree') || (hasBooleanOptions && lowerLabel.includes('experience'))) {
                   targetVal = 'Yes';
                 } else if (lowerLabel.includes('sponsorship')) {
                   targetVal = 'No';
@@ -393,28 +496,39 @@
             processedInputs.add(input);
             if (!input.value || input.value.trim() === '') {
               const label = matcher ? matcher.extractFieldLabel(container, input) : '';
+              const lowerLabel = label.toLowerCase();
+              const needsNumber = expectsNumericValue(input, lowerLabel);
               const match = matcher ? matcher.findBestMatch(label, profile, profile.screening) : null;
-              if (match && match.value !== undefined && match.value !== null) {
-                dispatchReactInput(input, match.value);
+              let valToFill = (match && match.value !== undefined && match.value !== null) ? String(match.value) : null;
+
+              if (valToFill !== null && needsNumber) {
+                const numericVal = extractNumericString(valToFill);
+                if (numericVal !== '') valToFill = numericVal;
+              }
+
+              if (valToFill !== null && valToFill !== '') {
+                dispatchReactInput(input, valToFill);
                 filled++;
               } else {
                 // Smart fallbacks for common unmapped questions
-                const lowerLabel = label.toLowerCase();
                 let fallbackVal = null;
-                if (lowerLabel.includes('years of experience') || lowerLabel.includes('how many years') || lowerLabel.includes('total experience')) {
-                  fallbackVal = profile.work?.currentRole?.yearsExperience || '1';
-                } else if (lowerLabel.includes('notice period') || lowerLabel.includes('how soon') || lowerLabel.includes('availability')) {
-                  fallbackVal = profile.work?.targetRole?.noticePeriod || '15';
+                if (lowerLabel.includes('years of experience') || lowerLabel.includes('how many years') || lowerLabel.includes('total experience') || lowerLabel.includes('relevant experience')) {
+                  fallbackVal = extractNumericString(profile.work?.currentRole?.yearsExperience) || '1';
+                } else if (lowerLabel.includes('notice period') || lowerLabel.includes('how soon') || lowerLabel.includes('availability') || lowerLabel.includes('how many days')) {
+                  const np = profile.work?.targetRole?.noticePeriod || '15';
+                  fallbackVal = needsNumber ? (extractNumericString(np) || '15') : np;
                 } else if (lowerLabel.includes('expected salary') || lowerLabel.includes('expected ctc')) {
-                  fallbackVal = profile.work?.targetRole?.expectedSalary || '450000';
+                  fallbackVal = extractNumericString(profile.work?.targetRole?.expectedSalary) || '450000';
                 } else if (lowerLabel.includes('current salary') || lowerLabel.includes('current ctc')) {
-                  fallbackVal = profile.work?.currentRole?.currentSalary || '350000';
+                  fallbackVal = extractNumericString(profile.work?.currentRole?.currentSalary) || '350000';
                 } else if (lowerLabel.includes('city') || lowerLabel.includes('location')) {
                   fallbackVal = profile.personal?.city || 'Bengaluru';
                 } else if (lowerLabel.includes('linkedin')) {
                   fallbackVal = profile.personal?.linkedin || '';
                 } else if (lowerLabel.includes('website') || lowerLabel.includes('github') || lowerLabel.includes('portfolio')) {
                   fallbackVal = profile.personal?.github || '';
+                } else if (needsNumber) {
+                  fallbackVal = extractNumericString(profile.work?.currentRole?.yearsExperience) || '1';
                 }
 
                 if (fallbackVal !== null && fallbackVal !== '') {
@@ -426,6 +540,23 @@
                     unhandledRequired.push({ type: 'input', label, element: input });
                   }
                 }
+              }
+            }
+          }
+        }
+
+        // 4. Required checkboxes (consent, agreement, acknowledgements — never "Follow company")
+        const checkboxes = Array.from(container.querySelectorAll('input[type="checkbox"]'));
+        for (const cb of checkboxes) {
+          if (!processedInputs.has(cb)) {
+            processedInputs.add(cb);
+            const labelText = (findLabelForControl(container, cb)?.textContent || '').trim().toLowerCase();
+            if (labelText.includes('follow')) continue;
+            const isReq = cb.required || cb.hasAttribute('required') || cb.getAttribute('aria-required') === 'true' ||
+              labelText.includes('agree') || labelText.includes('acknowledge') || labelText.includes('consent') || labelText.includes('terms');
+            if (isReq && !cb.checked) {
+              if (setReactCheckbox(cb, true)) {
+                filled++;
               }
             }
           }

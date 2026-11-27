@@ -335,17 +335,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // 6. Start / Stop Actions
-  btnStart.addEventListener('click', async () => {
-    // Gather latest settings
-    const settings = {
+  function readNumberSetting(inputEl, defaultVal, parseFn = parseInt) {
+    const parsed = parseFn(inputEl?.value, 10);
+    return Number.isNaN(parsed) ? defaultVal : parsed;
+  }
+
+  function gatherRuleSettings() {
+    return {
       targetJobQuery: ruleQuery.value.trim() || 'Data Analyst',
       targetLocation: ruleLocation.value.trim() || 'India',
       dateFilter: ruleDateFilter.value,
       sortBy: ruleSortBy.value,
       dualStrategy: ruleDualStrategy.checked,
       easyApplyOnly: !!ruleEasyApplyOnly?.checked,
-      userYearsExp: parseFloat(ruleExp.value) || 1,
-      minMonthlySalary: parseInt(ruleSalary.value, 10) || 25000,
+      userYearsExp: readNumberSetting(ruleExp, 1, (v) => parseFloat(v)),
+      minMonthlySalary: readNumberSetting(ruleSalary, 25000, (v) => parseInt(v, 10)),
       unlistedExpAction: ruleUnlistedExp.value,
       blacklistKeywords: ruleBlacklist.value.trim(),
       blockedCompanies: (ruleBlockedCompanies?.value || '').trim(),
@@ -354,9 +358,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       strictLocation: ruleStrictLocation.checked,
       uncheckFollowCompany: ruleUncheckFollow.checked,
       saveToLinkedInProfile: ruleNativeSave.checked,
-      maxJobsPerSession: parseInt(ruleMaxJobs.value, 10) || 0,
-      stepDelayMs: parseInt(ruleDelay.value, 10) || 1000
+      maxJobsPerSession: readNumberSetting(ruleMaxJobs, 0, (v) => parseInt(v, 10)),
+      stepDelayMs: readNumberSetting(ruleDelay, 1000, (v) => parseInt(v, 10))
     };
+  }
+
+  btnStart.addEventListener('click', async () => {
+    // Gather latest settings
+    const settings = gatherRuleSettings();
 
     // Save into profile settings
     if (!currentProfile.autoApplierSettings) currentProfile.autoApplierSettings = {};
@@ -387,24 +396,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   btnSaveRules.addEventListener('click', async () => {
     if (!currentProfile.autoApplierSettings) currentProfile.autoApplierSettings = {};
     currentProfile.autoApplierSettings = {
+      ...gatherRuleSettings(),
       targetJobQuery: ruleQuery.value.trim(),
-      targetLocation: ruleLocation.value.trim(),
-      dateFilter: ruleDateFilter.value,
-      sortBy: ruleSortBy.value,
-      dualStrategy: ruleDualStrategy.checked,
-      easyApplyOnly: !!ruleEasyApplyOnly?.checked,
-      userYearsExp: parseFloat(ruleExp.value) || 1,
-      minMonthlySalary: parseInt(ruleSalary.value, 10) || 25000,
-      unlistedExpAction: ruleUnlistedExp.value,
-      blacklistKeywords: ruleBlacklist.value.trim(),
-      blockedCompanies: (ruleBlockedCompanies?.value || '').trim(),
-      blockAiSpam: ruleBlockAiSpam.checked,
-      matchTitleRelevance: ruleTitleRelevance.checked,
-      strictLocation: ruleStrictLocation.checked,
-      uncheckFollowCompany: ruleUncheckFollow.checked,
-      saveToLinkedInProfile: ruleNativeSave.checked,
-      maxJobsPerSession: parseInt(ruleMaxJobs.value, 10) || 0,
-      stepDelayMs: parseInt(ruleDelay.value, 10) || 1000
+      targetLocation: ruleLocation.value.trim()
     };
 
     await chrome.storage.local.set({ userProfile: currentProfile });

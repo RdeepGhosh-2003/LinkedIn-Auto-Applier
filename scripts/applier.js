@@ -11,6 +11,7 @@
   }
 
   let isRunning = false;
+  let isLaunching = false;
   let isHalted = false;
   let isStalledForUser = false;
   let processedJobIds = new Set();
@@ -83,15 +84,118 @@
     return false;
   }
 
-  function isInsideDetailsPaneOrNav(el) {
+  const CHROME_AND_FILTER_EXCLUDE_SELECTOR = [
+    'header',
+    'footer',
+    '.global-nav',
+    'nav.global-nav',
+    'nav[aria-label*="Primary" i]',
+    'nav[aria-label*="Pagination" i]',
+    '#msg-overlay',
+    '.msg-overlay-list-bubble',
+    'aside',
+    '[role="dialog"]',
+    '[role="banner"]',
+    '[role="contentinfo"]',
+    '[role="toolbar"]',
+    '.search-reusables__filters-bar-grouping',
+    '#search-reusables__filters-bar',
+    '[data-view-name*="filter" i]'
+  ].join(', ');
+
+  const DETAIL_PANE_SELECTORS = [
+    '.scaffold-layout__detail',
+    '.jobs-search-two-pane__details',
+    '[data-view-name="job-details"]',
+    '[data-view-name="job-detail"]',
+    '[data-testid*="job-details" i]',
+    '.jobs-search__job-details',
+    '.jobs-search__job-details--wrapper',
+    'div.job-view-layout',
+    '.jobs-details__main-content',
+    'section[class*="job-details"]'
+  ];
+
+  function isInsideFilterOrChrome(el) {
     if (!el) return false;
     try {
-      return Boolean(el.closest(
-        '.scaffold-layout__detail, [data-view-name="job-details"], #job-details, .jobs-description__content, .jobs-search__job-details, div.job-view-layout, .jobs-details__main-content, .job-details-jobs-unified-top-card, header, nav, footer'
-      ));
+      if (el.closest(CHROME_AND_FILTER_EXCLUDE_SELECTOR)) return true;
+      const aria = (el.getAttribute?.('aria-label') || '').toLowerCase();
+      if (aria.includes('filter')) return true;
+      if (el.hasAttribute?.('aria-pressed') && el.closest('ul, div')?.textContent?.toLowerCase().includes('past 24 hours')) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function getDetailsPane() {
+    for (const sel of DETAIL_PANE_SELECTORS) {
+      try {
+        const candidates = Array.from(document.querySelectorAll(sel));
+        for (const el of candidates) {
+          if (isElementVisible(el) && !el.matches('main, body, html')) {
+            return el;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Structural fallback for SDUI (/jobs/search-results/) when CSS classes are obfuscated
+    try {
+      const firstCardHint = document.querySelector(
+        '[data-view-name="job-card"], div[data-job-id], [data-occludable-job-id], li.jobs-search-results__list-item, a.job-card-list__title--link'
+      );
+      const aboutAnchors = Array.from(document.querySelectorAll(
+        '#job-details, .jobs-description__content, .jobs-box__html-content, h2, h3, [data-view-name="job-apply-button"], button[aria-label*="Easy Apply" i], button[aria-label*="Save" i]'
+      )).filter(el => {
+        if (el.id === 'job-details' || el.classList.contains('jobs-description__content')) return true;
+        if (el.matches('h2, h3')) {
+          const txt = (el.textContent || '').trim().toLowerCase();
+          return txt === 'about the job' || txt === 'about the company';
+        }
+        if (isInsideFilterOrChrome(el)) return false;
+        if (el.closest('[data-view-name="job-card"], li.jobs-search-results__list-item')) return false;
+        const r = el.getBoundingClientRect();
+        return window.innerWidth < 900 || r.left > window.innerWidth * 0.25;
+      });
+
+      for (const anchor of aboutAnchors) {
+        if (isInsideFilterOrChrome(anchor)) continue;
+        let bestPane = null;
+        let p = anchor.parentElement;
+        while (p && p !== document.body && p !== document.documentElement && !p.matches('main')) {
+          if (firstCardHint && p.contains(firstCardHint)) break;
+          const pRect = p.getBoundingClientRect();
+          if (window.innerWidth >= 900 && pRect.left <= window.innerWidth * 0.20) break;
+          const hasActionArea = Boolean(p.querySelector('button, a[href*="apply" i], [aria-label*="Save" i], [aria-label*="Apply" i]'));
+          if (hasActionArea && pRect.width >= 280) {
+            bestPane = p;
+          }
+          p = p.parentElement;
+        }
+        if (bestPane) return bestPane;
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  function isInsideDetailsPaneOrNav(el, cachedDetailsPane = undefined) {
+    if (!el) return false;
+    try {
+      if (isInsideFilterOrChrome(el)) return true;
+      if (el.closest(
+        '.scaffold-layout__detail, .jobs-search-two-pane__details, [data-view-name="job-details"], [data-view-name="job-detail"], #job-details, .jobs-description__content, .jobs-search__job-details, div.job-view-layout, .jobs-details__main-content, .job-details-jobs-unified-top-card'
+      )) {
+        return true;
+      }
+      const pane = cachedDetailsPane !== undefined ? cachedDetailsPane : getDetailsPane();
+      if (pane && pane.contains(el)) return true;
     } catch (_) {
       return false;
     }
+    return false;
   }
 
   // Synthesize pleasant two-tone chime via Web Audio API (offline, zero assets)
@@ -198,21 +302,23 @@
   }
 
   function parseExperienceRequirement(title = '', description = '', badges = '') {
-    const fullText = `${title}\n${badges}\n${description}`.toLowerCase().replace(/[\u2010-\u2015\u2212\u2013\u2014]/g, '-');
+    const titleAndBadges = `${title}\n${badges}`.toLowerCase().replace(/[\u2010-\u2015\u2212\u2013\u2014]/g, '-');
+    const fullText = `${titleAndBadges}\n${description.toLowerCase().replace(/[\u2010-\u2015\u2212\u2013\u2014]/g, '-')}`;
 
-    // 1. Freshers / 0 years indicators
-    if (/\b(fresher|entry level|intern|trainee|0\s*-\s*1\s*(?:years?|yrs?)|0\s*-\s*2\s*(?:years?|yrs?)|no experience required|freshers(?:\s+are)?\s+welcome)\b/i.test(fullText)) {
+    // 1. Explicit Freshers / Entry-level indicators in title/badges or explicit phrasing
+    if (/\b(fresher|entry level|intern|trainee)\b/i.test(titleAndBadges) ||
+        /\b(0\s*-\s*1\s*(?:years?|yrs?)|0\s*-\s*2\s*(?:years?|yrs?)|no experience required|freshers(?:\s+are)?\s+welcome|0\+?\s*years?\s+(?:of\s+)?experience)\b/i.test(fullText)) {
       return 0;
     }
 
     // 2. Explicit patterns for required experience
     const expPatterns = [
       /(?:experience|exp)\s*(?:required|needed|mandatory)?\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:to|-|\+)?\s*(\d+(?:\.\d+)?)?\s*(?:years?|yrs?)/i,
-      /(\d+(?:\.\d+)?)\s*(?:to|-)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:relevant\s+)?experience)?/i,
-      /(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:relevant\s+)?experience)/i,
-      /(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+)?experience/i,
-      /minimum\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i,
-      /at least\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i
+      /(\d+(?:\.\d+)?)\s*(?:to|-)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|work\s+|professional\s+)?experience/i,
+      /(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|work\s+|professional\s+)?experience/i,
+      /(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|work\s+|professional\s+)?experience/i,
+      /minimum\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s+(?:of\s+)?experience)?/i,
+      /at least\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s+(?:of\s+)?experience)?/i
     ];
 
     for (const pat of expPatterns) {
@@ -238,101 +344,172 @@
   function parseMonthlySalary(salaryStr) {
     if (!salaryStr) return null;
     const lower = salaryStr.toLowerCase().replace(/,/g, '');
-    const nums = lower.match(/\d+/g);
-    if (!nums || nums.length === 0) return null;
+    const matchTokens = lower.match(/\d+(?:\.\d+)?\s*(?:k|l|lpa|lac|lakh|lakhs)?/g);
+    if (!matchTokens || matchTokens.length === 0) return null;
 
-    const parsedVals = nums.map(n => parseInt(n, 10)).filter(n => !isNaN(n) && n > 100);
-    if (parsedVals.length === 0) return null;
+    const hasLakhUnit = /\b(?:lpa|lac|lakh|lakhs)\b|\d+(?:\.\d+)?\s*l\b/i.test(lower);
+    const hasKUnit = !hasLakhUnit && /\d+(?:\.\d+)?\s*k\b/i.test(lower);
+    const hasAnnualUnit = hasLakhUnit || /\b(?:year|yr|yrs|annum)\b|\/y(?:ea)?r/i.test(lower);
+    const hasMonthlyUnit = /\b(?:month|mo|pm|per month)\b|\/m(?:onth|o)\b/i.test(lower);
 
-    const toMonthly = (val) => {
-      if (lower.includes('year') || lower.includes('lpa') || lower.includes('annum') || val > 80000) {
-        return Math.round(val / 12);
+    const parsedMonthly = [];
+    for (const rawTok of matchTokens) {
+      const m = rawTok.match(/^(\d+(?:\.\d+)?)\s*(k|l|lpa|lac|lakh|lakhs)?$/i);
+      if (!m) continue;
+      let val = parseFloat(m[1]);
+      if (isNaN(val) || val <= 0) continue;
+      const suffix = (m[2] || '').toLowerCase();
+
+      if (suffix === 'l' || suffix === 'lpa' || suffix === 'lac' || suffix === 'lakh' || suffix === 'lakhs' || (!suffix && hasLakhUnit && val < 100)) {
+        val = val * 100000;
+        parsedMonthly.push(Math.round(val / 12));
+        continue;
       }
-      if (lower.includes('month') || lower.includes('pm') || lower.includes('per month')) {
-        return val;
+      if (suffix === 'k' || (!suffix && hasKUnit && val < 500)) {
+        val = val * 1000;
       }
-      if (val >= 10000 && val <= 80000) return val;
-      if (val > 80000) return Math.round(val / 12);
-      return val;
-    };
 
-    const monthlyVals = parsedVals.map(toMonthly);
+      if (val < 1000 && !suffix && !hasLakhUnit && !hasKUnit) continue;
+      if (hasAnnualUnit || (!hasMonthlyUnit && val > 100000)) {
+        parsedMonthly.push(Math.round(val / 12));
+      } else if (hasMonthlyUnit || (val >= 3000 && val <= 100000)) {
+        parsedMonthly.push(Math.round(val));
+      }
+    }
+
+    if (parsedMonthly.length === 0) return null;
     return {
-      minMonthly: Math.min(...monthlyVals),
-      maxMonthly: Math.max(...monthlyVals)
+      minMonthly: Math.min(...parsedMonthly),
+      maxMonthly: Math.max(...parsedMonthly)
     };
   }
 
-  function inspectApplyButton(detailsPane, card = null) {
-    const scope = detailsPane || document;
+  function extractSalaryTextFromScope(scope, descText = '') {
+    if (scope) {
+      const explicitEl = (() => {
+        try {
+          return scope.querySelector('.job-details-jobs-unified-top-card__job-insight:has([data-test-icon*="money"]), [data-test-icon*="money"]');
+        } catch (_) {
+          return null;
+        }
+      })();
+      if (explicitEl && explicitEl.textContent.trim()) {
+        return explicitEl.textContent.trim();
+      }
 
-    // 1. Direct Easy Apply button selectors
+      // Check top-card pills / spans in SDUI before "About the job"
+      const topCandidates = Array.from(scope.querySelectorAll('span, div, li, p'))
+        .filter(el => el.children.length <= 2 && !el.closest('#job-details, .jobs-description__content'));
+      for (const el of topCandidates.slice(0, 60)) {
+        const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt.length > 3 && txt.length < 80 && /(?:₹|inr|\$|lpa|\/mo|\/yr|per month|per annum|\d+k\b|\d+(?:\.\d+)?l\b)/i.test(txt)) {
+          return txt;
+        }
+      }
+    }
+
+    if (descText) {
+      const m = descText.match(/(?:salary|ctc|compensation|stipend|pay\s*range)\s*[:\-]?\s*([^\n]{3,90})/i);
+      if (m && m[1]) {
+        return m[1].trim();
+      }
+    }
+    return '';
+  }
+
+  function isValidDetailsActionEl(el, detailsPane) {
+    if (!el || !isElementVisible(el)) return false;
+    if (isInsideFilterOrChrome(el)) return false;
+    if (el.closest('[data-view-name="job-card"], li.jobs-search-results__list-item, div.job-card-container')) return false;
+    if (detailsPane && !detailsPane.contains(el)) return false;
+    const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+    if (aria.includes('filter')) return false;
+    return true;
+  }
+
+  function inspectApplyButton(detailsPane, card = null) {
+    const scope = (detailsPane && detailsPane !== document && !detailsPane.matches?.('main, body, html'))
+      ? detailsPane
+      : getDetailsPane();
+
+    if (!scope) {
+      return { type: 'unknown', element: null };
+    }
+
+    // 0. Check if already applied status is shown in details pane top card
+    const appliedStatusEl = scope.querySelector('.jobs-s-apply--fadein, [data-test-job-card-applied]');
+    if (appliedStatusEl && /\bapplied\b/i.test(appliedStatusEl.textContent || '')) {
+      return { type: 'already_applied', element: appliedStatusEl };
+    }
+
+    // 1. Direct Easy Apply button/link selectors strictly scoped inside details pane
     const easyApplySelectors = [
       'button.jobs-apply-button',
       'button.jobs-apply-button--top-card',
       '.jobs-apply-button--top-card button',
+      '.jobs-apply-button--top-card a',
+      '[data-view-name="job-apply-button"]',
       'button[data-job-id][aria-label*="Easy Apply" i]',
       'button[aria-label*="Easy Apply" i]',
+      'a[aria-label*="Easy Apply" i]',
       'button[data-control-name="jobdetails_topcard_inapply"]',
       '.jobs-s-apply button',
-      'button:has(span.jobs-apply-button__text)',
-      'button.artdeco-button--primary:has(svg)'
+      '.jobs-s-apply a',
+      'button:has(span.jobs-apply-button__text)'
     ];
 
     for (const sel of easyApplySelectors) {
       try {
-        const btn = scope.querySelector(sel) || document.querySelector(`.scaffold-layout__detail ${sel}`);
-        if (btn && isElementVisible(btn)) {
-          const txt = `${btn.textContent || ''} ${btn.getAttribute('aria-label') || ''}`.toLowerCase();
-          if (txt.includes('easy apply')) {
+        const candidates = Array.from(scope.querySelectorAll(sel));
+        for (const btn of candidates) {
+          if (!isValidDetailsActionEl(btn, scope)) continue;
+          const txt = `${btn.textContent || ''} ${btn.getAttribute('aria-label') || ''}`.replace(/\s+/g, ' ').trim().toLowerCase();
+          if (txt.includes('easy apply') && !txt.includes('applied')) {
             return { type: 'easy_apply', element: btn };
           }
         }
       } catch (_) {}
     }
 
-    // 2. Check all visible buttons in the details pane
-    const allButtons = Array.from(scope.querySelectorAll('button, a')).filter(el => isElementVisible(el));
-    const textEasyApply = allButtons.find(b => {
-      const t = `${b.textContent || ''} ${b.getAttribute('aria-label') || ''}`.toLowerCase().trim();
-      return t.includes('easy apply');
+    // 2. Check all visible buttons & links inside detailsPane ONLY (never <main>!)
+    const allControls = Array.from(scope.querySelectorAll('button, a, div[role="button"]'))
+      .filter(el => isValidDetailsActionEl(el, scope));
+
+    const textEasyApply = allControls.find(b => {
+      const t = `${b.textContent || ''} ${b.getAttribute('aria-label') || ''}`.replace(/\s+/g, ' ').toLowerCase().trim();
+      return t.includes('easy apply') && !t.includes('filter') && !t.includes('applied');
     });
     if (textEasyApply) {
       return { type: 'easy_apply', element: textEasyApply };
     }
 
-    // 3. Document-wide fallback for Easy Apply button
-    const docButtons = Array.from(document.querySelectorAll('.scaffold-layout__detail button, main button')).filter(el => isElementVisible(el));
-    const docEasyApply = docButtons.find(b => {
-      const t = `${b.textContent || ''} ${b.getAttribute('aria-label') || ''}`.toLowerCase().trim();
-      return t.includes('easy apply');
-    });
-    if (docEasyApply) {
-      return { type: 'easy_apply', element: docEasyApply };
-    }
-
-    // 4. External Apply button
-    const extApply = allButtons.find(b => {
-      const t = `${b.textContent || ''} ${b.getAttribute('aria-label') || ''}`.toLowerCase().trim();
-      return t.includes('apply on company website') || t.includes('apply to') || t === 'apply';
+    // 3. Check for External Apply button / link inside detailsPane top section
+    const extApply = allControls.find(b => {
+      // Ignore bottom "Similar jobs" / description body links unless explicitly top-card apply CTA
+      if (b.closest('#job-details, .jobs-description__content, .jobs-box__html-content')) return false;
+      const t = `${b.textContent || ''} ${b.getAttribute('aria-label') || ''}`.replace(/\s+/g, ' ').toLowerCase().trim();
+      return (t === 'apply' ||
+              t === 'apply now' ||
+              t.startsWith('apply on ') ||
+              t.startsWith('apply to ') ||
+              t.includes('apply on company website') ||
+              b.classList.contains('jobs-apply-button')) &&
+             !t.includes('easy apply') &&
+             !t.includes('filter') &&
+             !t.includes('applied');
     });
     if (extApply) {
-      const url = extApply.href || extApply.getAttribute('href') || window.location.href;
+      const url = extApply.getAttribute('href') ? extApply.href : window.location.href;
       return { type: 'company_site', element: extApply, url };
     }
 
-    // 5. Card-level Easy Apply fallback check
-    if (card) {
-      const cardText = (card.textContent || '').toLowerCase();
-      if (cardText.includes('easy apply')) {
-        const anyEasyBtn = Array.from(document.querySelectorAll('button')).find(b => {
-          const t = `${b.textContent || ''} ${b.getAttribute('aria-label') || ''}`.toLowerCase();
-          return t.includes('easy apply') && isElementVisible(b);
-        });
-        if (anyEasyBtn) {
-          return { type: 'easy_apply', element: anyEasyBtn };
-        }
-      }
+    // 4. Already applied fallback text check inside top card
+    const appliedNotice = allControls.find(b => {
+      const t = (b.textContent || '').replace(/\s+/g, ' ').toLowerCase().trim();
+      return t === 'applied' || /^applied\s+(?:\d|on\s|today|yesterday|just)/i.test(t);
+    });
+    if (appliedNotice) {
+      return { type: 'already_applied', element: appliedNotice };
     }
 
     return { type: 'unknown', element: null };
@@ -340,7 +517,13 @@
 
   // Trigger LinkedIn's native Save button in the job details top card
   function triggerLinkedInNativeSave(scope) {
-    const container = scope || document;
+    const container = (scope && scope !== document && !scope.matches?.('main, body, html'))
+      ? scope
+      : getDetailsPane();
+    if (!container) {
+      console.log('[LinkedIn Auto-Applier] Details pane not found for Native Save.');
+      return false;
+    }
 
     const selectors = [
       'button.jobs-save-button',
@@ -356,7 +539,7 @@
     for (const sel of selectors) {
       try {
         const el = container.querySelector(sel);
-        if (el && isElementVisible(el)) {
+        if (el && isValidDetailsActionEl(el, container)) {
           saveBtn = el;
           break;
         }
@@ -364,7 +547,7 @@
     }
 
     if (!saveBtn) {
-      const allButtons = Array.from(container.querySelectorAll('button')).filter(b => isElementVisible(b));
+      const allButtons = Array.from(container.querySelectorAll('button')).filter(b => isValidDetailsActionEl(b, container));
       saveBtn = allButtons.find(b => {
         const txt = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
         const aria = (b.getAttribute('aria-label') || '').toLowerCase();
@@ -393,29 +576,75 @@
     }
   }
 
+  function cleanTitleText(raw = '') {
+    if (!raw) return '';
+    const cleanedLines = String(raw)
+      .split(/\r?\n/)
+      .map(l => l.replace(/\s*with verification\s*/gi, '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    if (cleanedLines.length === 0) return '';
+    return cleanedLines[0];
+  }
+
+  function extractCardLines(card) {
+    if (!card) return [];
+    const ignoreRe = /^(?:promoted|viewed|saved|easy apply|saved\s*[·•|]\s*easy apply|be an early applicant|\d+\s+(?:school\s+)?alumni\s+work\s+here|\d+\s+connections?\s+work\s+here|\d+\s+(?:minute|hour|day|week|month|second)s?\s+ago|actively\s+reviewing(?:\s+applicants)?|within\s+\d+|dismiss)$/i;
+    return (card.innerText || card.textContent || '')
+      .split(/\r?\n/)
+      .map(s => s.replace(/\s*with verification\s*/gi, '').replace(/\s+/g, ' ').trim())
+      .filter(s => s.length > 1 && !ignoreRe.test(s) && !/^\d+\s*(?:min|hr|day|wk|mo|minute|hour|day|week|month)s?\s+ago(?:\s*[·•|]\s*(?:be an early applicant|easy apply))?$/i.test(s));
+  }
+
+  function isGenericHeading(text = '') {
+    const lower = text.trim().toLowerCase();
+    return !lower ||
+      lower === 'about the company' ||
+      lower === 'about the job' ||
+      lower === 'people also viewed' ||
+      lower === 'similar jobs' ||
+      lower === 'set alert for similar jobs' ||
+      lower.startsWith('your profile and resume') ||
+      lower.startsWith('get personalized tips') ||
+      lower.startsWith('show match details') ||
+      lower.startsWith('see jobs where') ||
+      lower.startsWith('how promoted jobs');
+  }
+
+  function extractPaneHeadingText(pane) {
+    if (!pane) return '';
+    const headingEls = Array.from(pane.querySelectorAll(
+      '.job-details-jobs-unified-top-card__job-title, .jobs-unified-top-card__job-title, h1[class*="job-title"], [data-view-name="job-details"] h1, h1, h2'
+    ));
+    for (const h of headingEls) {
+      if (h.closest('#job-details, .jobs-description__content')) continue;
+      const t = cleanTitleText(h.textContent);
+      if (t && !isGenericHeading(t)) return t;
+    }
+    return '';
+  }
+
   // Extract clean Title, Company, and Location from both details pane and card
   function extractJobMetadata(scope, card) {
-    const pane = scope || document;
+    const pane = (scope && scope !== document && !scope.matches?.('main, body, html')) ? scope : getDetailsPane();
+    const cardLines = extractCardLines(card);
 
     // 1. Job Title: Extract from card first (most reliable source for active card)
     let jobTitle = '';
     if (card) {
       const cardTitleEl = card.querySelector(
-        'a.job-card-list__title--link, a.job-card-container__link, .job-card-list__title, [class*="job-card-list__title"], [class*="job-title"], strong, h3, h2, a[href*="/jobs/view/"], a[href*="currentJobId="]'
+        'a.job-card-list__title--link span[aria-hidden="true"], a.job-card-list__title--link strong, a.job-card-list__title--link, a.job-card-container__link, .job-card-list__title, [class*="job-card-list__title"], [class*="job-title"], strong, h3, h2, a[href*="/jobs/view/"], a[href*="currentJobId="]'
       );
-      if (cardTitleEl && cardTitleEl.textContent.trim()) {
-        jobTitle = cardTitleEl.textContent.trim();
+      if (cardTitleEl) {
+        jobTitle = cleanTitleText(cardTitleEl.textContent);
+      }
+      if (!jobTitle && cardLines.length > 0) {
+        jobTitle = cardLines[0];
       }
     }
 
-    // Supplement from details pane top card (avoid generic headers like "About the company")
-    if (!jobTitle) {
-      const paneTitleEl = pane.querySelector(
-        '.job-details-jobs-unified-top-card__job-title, .jobs-unified-top-card__job-title, h1[class*="job-title"], [data-view-name="job-details"] h1, h1.t-24, h2.job-details-jobs-unified-top-card__job-title'
-      );
-      if (paneTitleEl && paneTitleEl.textContent.trim()) {
-        jobTitle = paneTitleEl.textContent.trim();
-      }
+    // Supplement from details pane top card (avoid generic headings like "About the company")
+    if (!jobTitle && pane) {
+      jobTitle = extractPaneHeadingText(pane);
     }
     if (!jobTitle) jobTitle = 'Unknown Role';
 
@@ -423,18 +652,22 @@
     let company = '';
     if (card) {
       const cardComp = card.querySelector(
-        '.job-card-container__primary-description, .job-card-container__company-name, [class*="company-name"], [class*="primary-description"], .artdeco-entity-lockup__subtitle, [class*="subtitle"]'
+        '.job-card-container__primary-description, .job-card-container__company-name, [class*="company-name"], [class*="primary-description"], .artdeco-entity-lockup__subtitle'
       );
       if (cardComp && cardComp.textContent.trim()) {
-        company = cardComp.textContent.trim();
+        company = cleanTitleText(cardComp.textContent);
+      }
+      if (!company && cardLines.length >= 2) {
+        const candidateComp = cardLines.find(l => l !== jobTitle && !/\((?:remote|hybrid|on-site)\)/i.test(l));
+        if (candidateComp) company = candidateComp;
       }
     }
-    if (!company) {
+    if (!company && pane) {
       const paneComp = pane.querySelector(
         '.job-details-jobs-unified-top-card__company-name, .jobs-unified-top-card__company-name, a[href*="/company/"]'
       );
-      if (paneComp && paneComp.textContent.trim()) {
-        company = paneComp.textContent.trim();
+      if (paneComp && paneComp.textContent.trim() && !paneComp.closest('#job-details, .jobs-description__content')) {
+        company = cleanTitleText(paneComp.textContent);
       }
     }
     if (!company) company = 'Unknown Company';
@@ -443,15 +676,19 @@
     let location = '';
     if (card) {
       const cardLoc = card.querySelector(
-        '.job-card-container__metadata-item, .job-card-list__location, [class*="metadata-item"], [class*="job-card-container__metadata"], .artdeco-entity-lockup__caption, [class*="caption"]'
+        '.job-card-container__metadata-item, .job-card-list__location, [class*="metadata-item"], [class*="job-card-container__metadata"], .artdeco-entity-lockup__caption'
       );
       if (cardLoc && cardLoc.textContent.trim()) {
-        location = cardLoc.textContent.trim();
+        location = cleanTitleText(cardLoc.textContent);
+      }
+      if (!location && cardLines.length >= 3) {
+        const candidateLoc = cardLines.find(l => l !== jobTitle && l !== company && !/alumni|connection|applicant|early|promoted/i.test(l));
+        if (candidateLoc) location = candidateLoc;
       }
     }
-    if (!location || location === 'Unknown Location') {
+    if ((!location || location === 'Unknown Location') && pane) {
       const primaryDescEl = pane.querySelector(
-        '.job-details-jobs-unified-top-card__primary-description, .jobs-unified-top-card__primary-description, .job-details-jobs-unified-top-card__subtitle'
+        '.job-details-jobs-unified-top-card__primary-description, .jobs-unified-top-card__primary-description, .job-details-jobs-unified-top-card__subtitle, .job-details-jobs-unified-top-card__tertiary-description-container'
       );
       if (primaryDescEl) {
         const rawDesc = primaryDescEl.textContent || '';
@@ -460,42 +697,136 @@
         if (candidateLoc) location = candidateLoc;
       }
     }
-    if (!location) {
+    if (!location && pane) {
       const locSpan = pane.querySelector('.job-details-jobs-unified-top-card__bullet ~ span, [class*="workplace-type"]');
-      if (locSpan && locSpan.textContent.trim()) location = locSpan.textContent.trim();
+      if (locSpan && locSpan.textContent.trim()) location = cleanTitleText(locSpan.textContent);
     }
     if (!location) location = 'Unknown Location';
 
     return { jobTitle, company, location };
   }
 
-  async function waitForJobDetails(card, maxWaitMs = 3000) {
-    const start = Date.now();
-    await sleep(350);
-
-    const getPane = () => document.querySelector(
-      '.scaffold-layout__detail, .jobs-search-two-pane__details, [data-view-name="job-details"], main.scaffold-layout__main, .jobs-search__job-details, div.job-view-layout, .jobs-details__main-content'
+  function extractCardTitleHint(card) {
+    if (!card) return '';
+    const el = card.querySelector(
+      'a.job-card-list__title--link span[aria-hidden="true"], a.job-card-list__title--link strong, a.job-card-list__title--link, a.job-card-container__link, .job-card-list__title, [class*="job-title"], strong, h3, a[href*="/jobs/view/"], a[href*="currentJobId="]'
     );
+    const t = cleanTitleText(el ? el.textContent : '');
+    if (t) return t;
+    const lines = extractCardLines(card);
+    return lines[0] || '';
+  }
 
-    const getDesc = (pane) => {
-      const scope = pane || document;
-      return scope.querySelector('#job-details, .jobs-description__content, .jobs-box__html-content, article');
-    };
+  function findDescriptionContainer(pane) {
+    const scope = pane || document;
+    const explicitDesc = scope.querySelector('#job-details, .jobs-description__content, .jobs-box__html-content, [data-view-name*="description"]');
+    if (explicitDesc && (explicitDesc.innerText || explicitDesc.textContent || '').trim().length > 40) {
+      return explicitDesc;
+    }
+    if (pane) {
+      const aboutH = Array.from(pane.querySelectorAll('h2, h3')).find(h => (h.textContent || '').trim().toLowerCase() === 'about the job');
+      if (aboutH) {
+        let p = aboutH.parentElement;
+        while (p && p !== pane && !p.matches('main, body')) {
+          const txtLen = (p.innerText || p.textContent || '').trim().length;
+          if (txtLen > 120) return p;
+          p = p.parentElement;
+        }
+        if (aboutH.parentElement) return aboutH.parentElement;
+      }
+      const art = pane.querySelector('article');
+      if (art) return art;
+    }
+    return explicitDesc || null;
+  }
+
+  async function expandJobDescription(pane) {
+    if (!pane) return;
+    const descScope = findDescriptionContainer(pane);
+    const findExpanders = (root) => Array.from(root.querySelectorAll('button, a, span[role="button"], [data-testid="expandable-text-button"]')).filter(el => {
+      if (!isElementVisible(el)) return false;
+      if (el.closest('[data-view-name="job-card"]')) return false;
+      const txt = (el.innerText || el.textContent || '').replace(/\u2026/g, '...').replace(/\s+/g, ' ').trim().toLowerCase();
+      const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+      if (txt.includes('match details') || txt.includes('promoted') || txt.includes('ai search')) return false;
+      return el.getAttribute('data-testid') === 'expandable-text-button' ||
+             txt === '... more' ||
+             txt === '...more' ||
+             txt === '.. more' ||
+             txt === 'more' ||
+             txt === 'see more' ||
+             txt === 'show more' ||
+             txt === 'read more' ||
+             aria.includes('click to see more description') ||
+             aria.includes('show more, visually') ||
+             aria.includes('see more');
+    });
+
+    let expandBtns = descScope ? findExpanders(descScope) : [];
+    if (expandBtns.length === 0) {
+      expandBtns = findExpanders(pane);
+    }
+
+    for (const btn of expandBtns) {
+      try {
+        btn.scrollIntoView({ behavior: 'instant', block: 'nearest' });
+      } catch (_) {}
+      triggerClick(btn);
+    }
+    if (expandBtns.length > 0) {
+      await sleep(350);
+    }
+  }
+
+  async function waitForJobDetails(card, jobId = null, prevUrlJobId = null, prevPaneTitle = '', expectedTitle = '', maxWaitMs = 4500) {
+    const start = Date.now();
+    await sleep(300);
+
+    const normTitle = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const normExpected = normTitle(expectedTitle);
+    const normPrev = normTitle(prevPaneTitle);
+    const isNumericId = /^\d{6,14}$/.test(String(jobId || ''));
+    const alreadyOnSameUrl = isNumericId && prevUrlJobId === String(jobId);
 
     while (Date.now() - start < maxWaitMs) {
-      const pane = getPane();
-      const desc = getDesc(pane);
-      const hasTopCard = pane?.querySelector('.job-details-jobs-unified-top-card, .jobs-unified-top-card, button.jobs-apply-button');
-      if (pane && (desc || hasTopCard)) {
-        return { detailsPane: pane, desc };
+      const pane = getDetailsPane();
+      if (pane) {
+        const currUrlJobId = new URLSearchParams(window.location.search).get('currentJobId');
+        const currPaneTitle = extractPaneHeadingText(pane);
+        const normCurr = normTitle(currPaneTitle);
+
+        const urlSwitched = isNumericId && currUrlJobId === String(jobId) && !alreadyOnSameUrl;
+        const titleChanged = normCurr && normPrev && normCurr !== normPrev;
+        const titleMatchedExpected = normCurr && normExpected && (normCurr.includes(normExpected) || normExpected.includes(normCurr));
+        const noPreviousContext = !normPrev && !prevUrlJobId;
+
+        const switchedReady = alreadyOnSameUrl || urlSwitched || titleChanged || titleMatchedExpected || noPreviousContext;
+
+        const desc = findDescriptionContainer(pane);
+        const hasActionBtn = Boolean(
+          pane.querySelector('button.jobs-apply-button, [data-view-name="job-apply-button"], button[aria-label*="Apply" i], a[aria-label*="Apply" i], button[aria-label*="Save" i]')
+        );
+
+        if (switchedReady && (desc || hasActionBtn)) {
+          if (!hasActionBtn && Date.now() - start < 2000) {
+            await sleep(250);
+          }
+          // Expand "... more" / "See more" before reading the description!
+          await expandJobDescription(pane);
+          return { detailsPane: pane, desc: findDescriptionContainer(pane), switched: true };
+        }
       }
       await sleep(200);
     }
 
-    const finalPane = getPane() || document;
+    const finalPane = getDetailsPane();
+    if (finalPane) {
+      await expandJobDescription(finalPane);
+    }
     return {
       detailsPane: finalPane,
-      desc: getDesc(finalPane)
+      desc: finalPane ? findDescriptionContainer(finalPane) : null,
+      switched: false
     };
   }
 
@@ -503,18 +834,18 @@
     log('Waiting for Easy Apply modal to load...', 'info');
 
     let modal = null;
-    for (let wait = 0; wait < 6; wait++) {
-      await sleep(600);
+    for (let wait = 0; wait < 7; wait++) {
+      await sleep(550);
       modal = window.LinkedInAutoFormFiller?.getModal();
       if (modal) break;
     }
 
     // If modal didn't open, retry clicking the Easy Apply button once
-    if (!modal && applyBtn) {
+    if (!modal && applyBtn && isElementVisible(applyBtn)) {
       log('Modal did not appear; re-triggering Easy Apply click...', 'info');
       triggerClick(applyBtn);
       for (let wait = 0; wait < 5; wait++) {
-        await sleep(600);
+        await sleep(550);
         modal = window.LinkedInAutoFormFiller?.getModal();
         if (modal) break;
       }
@@ -530,16 +861,20 @@
     let consecutiveUnchanged = 0;
 
     while (stepCount < maxSteps) {
-      if (isHalted) return { success: false, reason: 'halted' };
+      if (isHalted) {
+        try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+        return { success: false, reason: 'halted' };
+      }
       stepCount++;
 
       const currentModal = window.LinkedInAutoFormFiller?.getModal() || modal;
-      if (!currentModal) {
+      if (!currentModal || !document.contains(currentModal)) {
         if (window.LinkedInAutoFormFiller?.isApplicationSubmitted()) {
           log('🎉 Application submitted successfully!', 'success');
+          try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
           return { success: true };
         }
-        await sleep(1500);
+        await sleep(1200);
         if (!window.LinkedInAutoFormFiller?.getModal()) {
           return { success: true };
         }
@@ -558,10 +893,12 @@
       // Check if already on submitted confirmation
       if (window.LinkedInAutoFormFiller?.isApplicationSubmitted(currentModal)) {
         log('🎉 Confirmation detected: Application submitted!', 'success');
-        await sleep(1500);
-        window.LinkedInAutoFormFiller?.closeModal();
+        await sleep(1000);
+        try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
         return { success: true };
       }
+
+      const prevSig = window.LinkedInAutoFormFiller?.getStepSignature?.(currentModal) || '';
 
       // Fill current step
       const fillRes = window.LinkedInAutoFormFiller?.fillCurrentStep(profile, settings) || { filled: 0, unhandledRequired: [] };
@@ -580,7 +917,6 @@
         isStalledForUser = true;
         updateFloatingPill('⚠️ Please fill required question & click Next');
 
-        // Freeze indefinitely until user fills the question and advances/submits or closes modal
         while (isStalledForUser && !isHalted) {
           await sleep(1500);
           const activeModal = window.LinkedInAutoFormFiller?.getModal();
@@ -588,7 +924,6 @@
             isStalledForUser = false;
             break;
           }
-          // Re-check if required fields were filled by user
           const recheck = window.LinkedInAutoFormFiller?.fillCurrentStep(profile, settings);
           if (!recheck?.unhandledRequired || recheck.unhandledRequired.length === 0) {
             isStalledForUser = false;
@@ -598,33 +933,77 @@
         }
       }
 
-      await humanDelay(settings?.stepDelayMs || 1000);
+      await humanDelay(settings?.stepDelayMs || 900);
 
       // Advance or Submit
       const advRes = await window.LinkedInAutoFormFiller?.advanceOrSubmit(currentModal, settings);
       if (advRes?.action === 'submitted') {
         log('Clicked Submit application button! Waiting for confirmation...', 'info');
-        await sleep(2500);
-        window.LinkedInAutoFormFiller?.closeModal();
+        await sleep(2200);
+        try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+        await sleep(500);
         return { success: true };
+      } else if (advRes?.action === 'review_pause') {
+        log('⏸️ Auto-Submit disabled: paused on Review step for manual submit.', 'info');
+        isStalledForUser = true;
+        updateFloatingPill('⏸️ Click Submit in modal to finish');
+        while (isStalledForUser && !isHalted) {
+          await sleep(1500);
+          const activeModal = window.LinkedInAutoFormFiller?.getModal();
+          if (!activeModal) {
+            isStalledForUser = false;
+            return { success: true };
+          }
+          if (window.LinkedInAutoFormFiller?.isApplicationSubmitted(activeModal)) {
+            isStalledForUser = false;
+            try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+            return { success: true };
+          }
+        }
+        return { success: false, reason: 'halted' };
       } else if (advRes?.action === 'advanced') {
-        log(`Advanced past Step ${stepCount}...`, 'info');
+        log(`Advanced Step ${stepCount}...`, 'info');
         await sleep(1500);
-        consecutiveUnchanged = 0;
+
+        const afterModal = window.LinkedInAutoFormFiller?.getModal();
+        if (!afterModal || window.LinkedInAutoFormFiller?.isApplicationSubmitted(afterModal)) {
+          log('🎉 Application submitted successfully!', 'success');
+          try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+          return { success: true };
+        }
+
+        const errors = window.LinkedInAutoFormFiller?.getValidationErrors?.(afterModal) || [];
+        const newSig = window.LinkedInAutoFormFiller?.getStepSignature?.(afterModal) || '';
+        if (errors.length > 0 || (prevSig && newSig === prevSig)) {
+          consecutiveUnchanged++;
+          log(`⚠️ Form step validation stalled (${errors[0] || 'step unchanged'}). Attempt ${consecutiveUnchanged}/2.`, 'warning');
+          if (consecutiveUnchanged >= 2) {
+            try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+            await sleep(600);
+            return { success: false, reason: 'unresolved_fields' };
+          }
+        } else {
+          consecutiveUnchanged = 0;
+        }
       } else {
         consecutiveUnchanged++;
-        if (consecutiveUnchanged >= 3) {
-          log('⚠️ Wizard could not advance past current step. Waiting for user action...', 'warning');
-          await sleep(2000);
+        if (consecutiveUnchanged >= 2) {
+          log('⚠️ Could not find Next/Submit button in Easy Apply modal. Closing & saving.', 'warning');
+          try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+          await sleep(600);
+          return { success: false, reason: 'unresolved_fields' };
         }
+        await sleep(1200);
       }
     }
 
     if (window.LinkedInAutoFormFiller?.isApplicationSubmitted()) {
-      window.LinkedInAutoFormFiller?.closeModal();
+      try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
       return { success: true };
     }
 
+    try { window.LinkedInAutoFormFiller?.closeModal(); } catch (_) {}
+    await sleep(600);
     return { success: false, reason: 'max_steps_exceeded' };
   }
 
@@ -632,7 +1011,7 @@
     if (!card) return null;
     try {
       // 1. Direct job data attributes on card (NEVER use generic 'id' or ember IDs)
-      const dataAttrs = ['data-job-id', 'data-occludable-job-id', 'data-entity-urn'];
+      const dataAttrs = ['data-job-id', 'data-occludable-job-id', 'data-entity-urn', 'data-chameleon-result-urn'];
       for (const attrName of dataAttrs) {
         const val = card.getAttribute(attrName);
         if (val) {
@@ -640,9 +1019,14 @@
           if (m) return m[0];
         }
       }
+      const compKey = card.getAttribute('componentkey') || '';
+      if (/job|posting/i.test(compKey)) {
+        const m = compKey.match(/\d{6,14}/);
+        if (m) return m[0];
+      }
 
       // 2. Job data attributes on child elements
-      const childWithAttr = card.querySelector('[data-job-id], [data-occludable-job-id], [data-entity-urn]');
+      const childWithAttr = card.querySelector('[data-job-id], [data-occludable-job-id], [data-entity-urn], [data-chameleon-result-urn]');
       if (childWithAttr) {
         for (const attrName of dataAttrs) {
           const val = childWithAttr.getAttribute(attrName);
@@ -656,13 +1040,14 @@
       // 3. Raw href attribute on job title link or job view link
       // CRITICAL: NEVER use a.href which resolves to window.location! Use a.getAttribute('href')!
       const jobLinks = card.querySelectorAll(
-        'a.job-card-list__title--link, a.job-card-container__link, a[href*="/jobs/view/"], a[data-control-name="job_card_click"]'
+        'a.job-card-list__title--link, a.job-card-container__link, a[href*="/jobs/view/"], a[href*="currentJobId="], a[data-control-name="job_card_click"]'
       );
       for (const a of jobLinks) {
         const rawHref = a.getAttribute('href') || '';
+        if (!rawHref || rawHref === '#') continue;
         const m1 = rawHref.match(/\/jobs\/view\/(\d{6,14})/);
         if (m1) return m1[1];
-        const m2 = rawHref.match(/currentJobId=(\d{6,14})/);
+        const m2 = rawHref.match(/[?&]currentJobId=(\d{6,14})/);
         if (m2) return m2[1];
       }
 
@@ -670,19 +1055,34 @@
         const rawHref = card.getAttribute('href') || '';
         const m1 = rawHref.match(/\/jobs\/view\/(\d{6,14})/);
         if (m1) return m1[1];
-        const m2 = rawHref.match(/currentJobId=(\d{6,14})/);
+        const m2 = rawHref.match(/[?&]currentJobId=(\d{6,14})/);
         if (m2) return m2[1];
       }
 
-      // Fallback: any link inside card with /jobs/view/
-      const anyJobView = card.querySelector('a[href*="/jobs/view/"]');
-      if (anyJobView) {
-        const rawHref = anyJobView.getAttribute('href') || '';
-        const m = rawHref.match(/\/jobs\/view\/(\d{6,14})/);
-        if (m) return m[1];
+      // Fallback: any link inside card with /jobs/view/ or currentJobId= in raw attribute
+      const allRawLinks = card.querySelectorAll('a[href]');
+      for (const a of allRawLinks) {
+        const rawHref = a.getAttribute('href') || '';
+        const m1 = rawHref.match(/\/jobs\/view\/(\d{6,14})/);
+        if (m1) return m1[1];
+        const m2 = rawHref.match(/[?&]currentJobId=(\d{6,14})/);
+        if (m2) return m2[1];
       }
     } catch (_) {}
     return null;
+  }
+
+  function extractCardFallbackKey(card) {
+    const lines = extractCardLines(card);
+    if (lines.length === 0) return null;
+    const raw = lines.slice(0, 3).join('|').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!raw || raw.length < 4) return null;
+    let hash = 0;
+    for (let i = 0; i < raw.length; i++) {
+      hash = ((hash << 5) - hash) + raw.charCodeAt(i);
+      hash |= 0;
+    }
+    return `sdui_${Math.abs(hash)}`;
   }
 
   function detectCurrentPageNumber() {
@@ -700,8 +1100,37 @@
     return 1;
   }
 
+  function findScrollableAncestor(el, detailsPane = null) {
+    if (!el) return null;
+    let p = el.parentElement;
+    while (p && p !== document.body && p !== document.documentElement) {
+      if (p.scrollHeight > p.clientHeight + 20 && p.clientHeight > 150) {
+        // Avoid picking an outer wrapper that spans across the entire page if there is a narrower inner list scroller,
+        // or avoid picking the details pane itself
+        if (!detailsPane || !detailsPane.contains(p)) {
+          const style = window.getComputedStyle(p);
+          const oy = style.overflowY;
+          if (oy === 'auto' || oy === 'scroll' || oy === 'overlay' || p.classList.contains('scaffold-layout__list')) {
+            return p;
+          }
+        }
+      }
+      p = p.parentElement;
+    }
+    return null;
+  }
+
   function getJobListContainer() {
-    // 1. Direct modern LinkedIn left rail containers
+    const detailsPane = getDetailsPane();
+
+    // 1. Traverse up from an actual rendered job card first (most accurate across Classic & SDUI)
+    const renderedCards = getRenderedJobCards();
+    if (renderedCards.length > 0) {
+      const scroller = findScrollableAncestor(renderedCards[0], detailsPane);
+      if (scroller) return scroller;
+    }
+
+    // 2. Direct modern & classic LinkedIn left rail containers (MUST actually be scrollable!)
     const selectors = [
       '.scaffold-layout__list',
       'div.scaffold-layout__list',
@@ -714,32 +1143,22 @@
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
-      if (el && el.scrollHeight > el.clientHeight && el.clientHeight > 150) return el;
-    }
-
-    // 2. Traverse up from any rendered job card or anchor to find the true scrollable container
-    const sample = document.querySelector(
-      'ul.scaffold-layout__list-container > li, div.job-card-container, li.jobs-search-results__list-item, div[data-job-id], [data-occludable-job-id], a[href*="/jobs/view/"], a[href*="currentJobId="]'
-    );
-    if (sample && !isInsideDetailsPaneOrNav(sample)) {
-      let p = sample.parentElement;
-      while (p && p !== document.body && p !== document.documentElement) {
-        if (p.scrollHeight > p.clientHeight && p.clientHeight > 150) {
-          const style = window.getComputedStyle(p);
-          const oy = style.overflowY;
-          if (oy === 'auto' || oy === 'scroll' || p.classList.contains('scaffold-layout__list')) {
-            return p;
-          }
-        }
-        p = p.parentElement;
+      if (el && el.scrollHeight > el.clientHeight + 20 && el.clientHeight > 150) {
+        const oy = window.getComputedStyle(el).overflowY;
+        if (oy !== 'hidden') return el;
       }
     }
 
-    for (const sel of selectors) {
-      const el = document.querySelector(sel);
-      if (el) return el;
+    // 3. Fallback: scan card anchors across document
+    const sample = Array.from(document.querySelectorAll(
+      'div[data-view-name="job-card"], div[data-job-id], [data-occludable-job-id], li.jobs-search-results__list-item, a[href*="/jobs/view/"], a[href*="currentJobId="]'
+    )).find(el => !isInsideDetailsPaneOrNav(el, detailsPane));
+    if (sample) {
+      const scroller = findScrollableAncestor(sample, detailsPane);
+      if (scroller) return scroller;
     }
 
+    // Never return a non-scrollable element; fallback to window
     return window;
   }
 
@@ -766,7 +1185,8 @@
         text.includes('get job alerts for this search') ||
         text.includes('explore collaborative articles') ||
         text.includes('how ai search works') ||
-        text.includes('how promoted jobs are ranked')) {
+        text.includes('how promoted jobs are ranked') ||
+        text.includes('your job alert')) {
       return true;
     }
     return false;
@@ -774,80 +1194,106 @@
 
   function getRenderedJobCards() {
     const deduped = [];
-    const seenJobIds = new Set();
+    const seenKeys = new Set();
+    const detailsPane = getDetailsPane();
+    const detailsRect = detailsPane && window.innerWidth >= 900 ? detailsPane.getBoundingClientRect() : null;
+    const enforceLeftHalfGeometry = Boolean(detailsRect && detailsRect.width >= 280 && detailsRect.left > 300);
 
-    function tryAddCard(cardEl) {
-      if (!cardEl || isInsideDetailsPaneOrNav(cardEl)) return;
+    function tryAddCard(cardEl, allowFallbackKey = false) {
+      if (!cardEl || isInsideDetailsPaneOrNav(cardEl, detailsPane)) return;
       if (isNonJobElement(cardEl)) return;
       if (!isElementVisible(cardEl)) return;
 
-      const jid = extractCardJobId(cardEl);
-      // STRICT REQUIREMENT: Only elements with an authentic extracted numeric job ID are treated as jobs
-      if (!jid) return;
+      if (enforceLeftHalfGeometry) {
+        try {
+          const r = cardEl.getBoundingClientRect();
+          if (r.width > 0 && r.left >= detailsRect.left - 15) return;
+        } catch (_) {}
+      }
 
-      const key = `id_${jid}`;
-      if (!seenJobIds.has(key)) {
-        seenJobIds.add(key);
+      const jid = extractCardJobId(cardEl);
+      let key = jid ? `id_${jid}` : null;
+      if (!key && allowFallbackKey) {
+        key = extractCardFallbackKey(cardEl);
+      }
+      if (!key) return;
+
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
         deduped.push(cardEl);
       }
     }
 
-    // Tier 1: Invariant Job Link Discovery
-    // Every single job card rendered in the search results left rail contains an anchor pointing to the job
+    // Tier 1: Invariant Job Link Discovery (both /jobs/view/ and raw ?currentJobId=)
     const candidateLinks = Array.from(document.querySelectorAll(
-      'a.job-card-list__title--link, a.job-card-container__link, a[href*="/jobs/view/"], a[data-control-name="job_card_click"]'
+      'a.job-card-list__title--link, a.job-card-container__link, a[href*="/jobs/view/"], a[href*="currentJobId="], a[data-control-name="job_card_click"]'
     ));
 
     for (const link of candidateLinks) {
-      if (isInsideDetailsPaneOrNav(link)) continue;
-      // Map link up to its job card container
+      if (isInsideDetailsPaneOrNav(link, detailsPane)) continue;
+      const rawHref = link.getAttribute('href') || '';
+      if (rawHref === '#') continue;
+
       const cardContainer = link.closest(
         'li.jobs-search-results__list-item, li.scaffold-layout__list-item, li[data-occludable-job-id], [data-occludable-job-id], div.job-card-container, div[data-view-name="job-card"], div[data-job-id], div.artdeco-entity-lockup, div.base-card, div[data-entity-urn*="jobPosting"], li, div[role="listitem"]'
       ) || link.closest('li') || link.parentElement?.parentElement || link;
 
-      tryAddCard(cardContainer);
+      tryAddCard(cardContainer, false);
     }
 
-    // Tier 2: Direct Card Selectors Fallback
-    const cardSelectors = [
-      'li.jobs-search-results__list-item',
-      'li.scaffold-layout__list-item',
-      '.jobs-search-results-list li',
-      '[data-occludable-job-id]',
-      'div.job-card-container',
-      'div[data-view-name="job-card"], [data-view-name="job-card"]',
+    // Tier 2: Explicit Job Card Container Selectors (covers SDUI cards without standard anchor links)
+    const explicitCardSelectors = [
+      '[data-view-name="job-card"]',
       'div[data-job-id]',
-      'div.artdeco-entity-lockup[data-job-id]',
+      '[data-occludable-job-id]',
+      'li.jobs-search-results__list-item',
+      'div.job-card-container',
       'div.base-card[data-entity-urn]'
     ];
 
-    const directElements = Array.from(document.querySelectorAll(cardSelectors.join(', ')));
-    for (const el of directElements) {
-      const cardEl = el.closest('li.jobs-search-results__list-item, li.scaffold-layout__list-item, ul.scaffold-layout__list-container > li') || el;
-      tryAddCard(cardEl);
+    const explicitElements = Array.from(document.querySelectorAll(explicitCardSelectors.join(', ')));
+    for (const el of explicitElements) {
+      const cardEl = el.closest('li.jobs-search-results__list-item, li.scaffold-layout__list-item, [data-view-name="job-card"]') || el;
+      tryAddCard(cardEl, true);
+    }
+
+    // Tier 3: Generic list items only when containing a resolvable numeric job ID
+    const genericListItems = Array.from(document.querySelectorAll(
+      'li.scaffold-layout__list-item, .jobs-search-results-list li, div.artdeco-entity-lockup[data-job-id]'
+    ));
+    for (const el of genericListItems) {
+      tryAddCard(el, false);
     }
 
     return deduped;
   }
 
   function isJobAlreadyApplied(jobId, card) {
-    if (appliedJobIdSet.has(String(jobId))) return true;
+    if (jobId && appliedJobIdSet.has(String(jobId))) return true;
     if (!card) return false;
     const appliedBadge = card.querySelector('.job-card-container__footer-job-state, [data-test-job-card-applied]');
-    if (appliedBadge) return true;
+    if (appliedBadge && /\bapplied\b/i.test(appliedBadge.textContent || '')) return true;
     const textElements = Array.from(card.querySelectorAll('span, li, div, time'));
     return textElements.some(el => {
+      if (el.children.length > 1) return false;
       const t = (el.textContent || '').trim().toLowerCase();
-      return t === 'applied' || t.startsWith('applied ');
+      return t === 'applied' ||
+             /^applied\s+(?:\d+|just|today|yesterday|on\s|moments?\s)/i.test(t);
     });
   }
 
   function selectJobCard(card) {
     if (!card) return;
-    const clickable = (card.tagName === 'A' ? card : null) ||
-      card.querySelector('a[href*="/jobs/view/"], a[href*="currentJobId="], a.job-card-list__title--link, a.job-card-container__link, .job-card-list__title, [data-control-name="job_card_click"]') ||
-      card.querySelector('.job-card-container, .job-card-list__entity-lockup, div[data-job-id], .artdeco-entity-lockup') ||
-      card;
+    // Prefer links that update currentJobId in-place, or non-_blank clickable elements to avoid opening new tabs
+    const samePaneLink = card.querySelector('a[href*="currentJobId="]:not([target="_blank"])');
+    const titleLink = card.querySelector('a.job-card-list__title--link:not([target="_blank"]), a.job-card-container__link:not([target="_blank"]), a[href*="/jobs/view/"]:not([target="_blank"])');
+    const cardSurface = card.querySelector('[data-view-name="job-card"], .job-card-container, .job-card-list__entity-lockup, div[data-job-id], .artdeco-entity-lockup') || card;
+
+    let clickable = samePaneLink || cardSurface;
+    // If card surface itself has a non-_blank title link and isn't explicitly an SDUI job-card div, prefer clicking safe surface or link
+    if (!samePaneLink && titleLink && !card.matches('[data-view-name="job-card"]')) {
+      clickable = titleLink;
+    }
 
     try {
       if (typeof clickable.focus === 'function') clickable.focus();
@@ -864,8 +1310,9 @@
   async function processJobCard(card, profile, settings) {
     if (isHalted) return 'halted';
 
-    // 1. Extract job ID
-    const jobId = extractCardJobId(card) || `li_job_${Date.now()}`;
+    // 1. Extract unique job ID or deterministic SDUI card key
+    const rawJid = extractCardJobId(card);
+    const jobId = rawJid || extractCardFallbackKey(card) || `li_job_${Date.now()}`;
 
     // Fast Skip: Permanent check against already-applied listings
     if (isJobAlreadyApplied(jobId, card)) {
@@ -885,22 +1332,31 @@
     const originalOutline = card.style.outline;
     card.style.outline = '2px solid #0a66c2';
 
+    // Snapshot previous details pane state BEFORE clicking card so we don't inspect stale details!
+    const prevPane = getDetailsPane();
+    const prevPaneTitle = extractPaneHeadingText(prevPane);
+    const prevUrlJobId = new URLSearchParams(window.location.search).get('currentJobId');
+    const expectedTitle = extractCardTitleHint(card);
+
     // Click card to load right-side details cleanly
     selectJobCard(card);
 
-    // Wait for details pane
-    const { detailsPane, desc } = await waitForJobDetails(card, 3000);
-    const scope = detailsPane || document;
+    // Wait for details pane to actually switch & render
+    const { detailsPane, desc } = await waitForJobDetails(card, jobId, prevUrlJobId, prevPaneTitle, expectedTitle, 4500);
+    const scope = detailsPane || getDetailsPane();
 
     const { jobTitle, company, location } = extractJobMetadata(scope, card);
-    const badgesEl = scope.querySelector('.job-details-jobs-unified-top-card__job-insight, .jobs-unified-top-card__job-insight');
-    const salaryEl = scope.querySelector('.job-details-jobs-unified-top-card__job-insight:has([data-test-icon*="money"]), [data-test-icon*="money"]');
+    const badgesEl = scope ? scope.querySelector('.job-details-jobs-unified-top-card__job-insight, .jobs-unified-top-card__job-insight') : null;
 
     const badgeText = badgesEl ? badgesEl.textContent.trim() : '';
-    const salaryText = salaryEl ? salaryEl.textContent.trim() : '';
-    const descText = desc ? (desc.innerText || desc.textContent || '') : '';
+    let descText = desc ? (desc.innerText || desc.textContent || '') : '';
+    if (descText.trim().length < 100 && scope) {
+      const fullPaneText = (scope.innerText || scope.textContent || '').trim();
+      if (fullPaneText.length > descText.trim().length) descText = fullPaneText.slice(0, 6000);
+    }
+    const salaryText = extractSalaryTextFromScope(scope, descText);
     const fullText = `${jobTitle}\n${badgeText}\n${descText}`;
-    const jobUrl = window.location.href;
+    const jobUrl = /^\d{6,14}$/.test(String(jobId)) ? `https://www.linkedin.com/jobs/view/${jobId}/` : window.location.href;
 
     log(`🔍 Inspecting: "${jobTitle}" at "${company}" (${location})`, 'info');
 
@@ -1093,6 +1549,13 @@
     log(`🎯 Criteria matched for "${jobTitle}"! Checking apply type...`, 'success');
     const applyInfo = inspectApplyButton(scope, card);
 
+    if (applyInfo.type === 'already_applied') {
+      log(`⏭️ Skipped: "${jobTitle}" is already applied on LinkedIn.`, 'info');
+      chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'already_applied' } }).catch(() => {});
+      card.style.outline = originalOutline;
+      return 'skipped_already_applied';
+    }
+
     // Subcase A: "Easy Apply" -> AUTO-APPLY
     if (applyInfo.type === 'easy_apply') {
       if (reqExp === null && settings?.unlistedExpAction === 'save') {
@@ -1173,8 +1636,48 @@
     return 'skipped_unrecognized';
   }
 
+  async function waitForPageTransition(prevHref, prevFirstKey, maxWaitMs = 5000) {
+    const start = Date.now();
+    await sleep(800);
+    while (Date.now() - start < maxWaitMs) {
+      if (window.location.href !== prevHref) {
+        await sleep(1200);
+        return true;
+      }
+      const cards = getRenderedJobCards();
+      if (cards.length > 0) {
+        const firstKey = extractCardJobId(cards[0]) || extractCardFallbackKey(cards[0]) || '';
+        if (firstKey && firstKey !== prevFirstKey) {
+          await sleep(600);
+          return true;
+        }
+      }
+      await sleep(300);
+    }
+    return false;
+  }
+
+  function looksLikePaginationStrip(el) {
+    if (!el) return false;
+    const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+    const href = el.getAttribute('href') || '';
+    if (aria.includes('page') || aria.includes('next') || href.includes('start=')) return true;
+    const navParent = el.closest('.artdeco-pagination, [aria-label*="pagination" i], .jobs-search-pagination, [data-view-name*="pagination"], [role="navigation"], nav, ul');
+    if (navParent) {
+      const siblingTexts = Array.from(navParent.querySelectorAll('button, a')).map(b => (b.textContent || '').trim().toLowerCase());
+      return siblingTexts.includes('next') || siblingTexts.includes('1') || siblingTexts.some(t => t.startsWith('next'));
+    }
+    return false;
+  }
+
   async function navigateToNextPage(currentPageNum = 1) {
     log('Searching for Next Page of job results...', 'info');
+
+    const prevHref = window.location.href;
+    const beforeCards = getRenderedJobCards();
+    const prevFirstKey = beforeCards.length > 0
+      ? (extractCardJobId(beforeCards[0]) || extractCardFallbackKey(beforeCards[0]) || '')
+      : '';
 
     // Smooth scroll down the jobs list container and window to ensure pagination renders
     const listContainer = getJobListContainer();
@@ -1182,12 +1685,12 @@
       listContainer.scrollTo({ top: listContainer.scrollHeight || 10000, behavior: 'smooth' });
     }
     try { window.scrollTo({ top: document.body?.scrollHeight || 10000, behavior: 'smooth' }); } catch (_) {}
-    await sleep(2000);
+    await sleep(1500);
 
     function isSafePaginationElement(el) {
       if (!el || !isElementVisible(el)) return false;
-      // CRITICAL: Must NOT be inside the top nav bar, message overlay, details pane, or modals
-      if (el.closest('header, nav.global-nav, .global-nav, #msg-overlay, .msg-overlay-list-bubble, aside, [role="dialog"], .scaffold-layout__detail, [data-view-name="job-details"]')) {
+      // CRITICAL: Must NOT be inside the top nav bar, message overlay, details pane, filter bar, or modals
+      if (el.closest('header, nav.global-nav, .global-nav, #msg-overlay, .msg-overlay-list-bubble, aside, [role="dialog"], .scaffold-layout__detail, [data-view-name="job-details"], .search-reusables__filters-bar-grouping, #search-reusables__filters-bar, [role="toolbar"]')) {
         return false;
       }
       return true;
@@ -1212,7 +1715,7 @@
       if (targetBtn && !targetBtn.disabled && targetBtn.getAttribute('aria-disabled') !== 'true') {
         log(`Navigating to Page ${targetPageNum} via page button...`, 'info');
         triggerClick(targetBtn);
-        await sleep(3500);
+        await waitForPageTransition(prevHref, prevFirstKey);
         await scrollListToTop();
         return true;
       }
@@ -1236,15 +1739,16 @@
         }
         log('Navigating to next page of results...', 'info');
         triggerClick(nextBtn);
-        await sleep(3500);
+        await waitForPageTransition(prevHref, prevFirstKey);
         await scrollListToTop();
         return true;
       }
     }
 
-    // Strategy 2: Direct Search for Page Number or "Next >" in Search/Main area
+    // Strategy 2: Direct Search for Page Number or "Next >" inside verified pagination strip
     const searchScope = document.querySelector('.scaffold-layout__list, main, [class*="search-results"]') || document;
-    const candidateButtons = Array.from(searchScope.querySelectorAll('button, a')).filter(isSafePaginationElement);
+    const candidateButtons = Array.from(searchScope.querySelectorAll('button, a'))
+      .filter(b => isSafePaginationElement(b) && looksLikePaginationStrip(b));
 
     // 2A. Find Page Number button (e.g. "2")
     const docTargetBtn = candidateButtons.find(b => {
@@ -1255,7 +1759,7 @@
     if (docTargetBtn && !docTargetBtn.disabled && docTargetBtn.getAttribute('aria-disabled') !== 'true') {
       log(`Navigating to Page ${targetPageNum} via page number...`, 'info');
       triggerClick(docTargetBtn);
-      await sleep(3500);
+      await waitForPageTransition(prevHref, prevFirstKey);
       await scrollListToTop();
       return true;
     }
@@ -1279,7 +1783,7 @@
       }
       log('Navigating to next page of results...', 'info');
       triggerClick(docNextBtn);
-      await sleep(3500);
+      await waitForPageTransition(prevHref, prevFirstKey);
       await scrollListToTop();
       return true;
     }
@@ -1292,11 +1796,13 @@
     // 1. Guarantee scroll is at the very top at the start of every page
     await scrollListToTop();
 
-    const listContainer = getJobListContainer();
     const processedThisPage = new Set();
     let consecutiveNoNewCards = 0;
     let scrollCycles = 0;
-    const MAX_PAGE_CYCLES = 35; // Maximum scrolling passes per page (sufficient for 25+ cards)
+    const MAX_PAGE_CYCLES = 40; // Maximum scrolling passes per page (sufficient for 25+ cards)
+
+    const initialCards = getRenderedJobCards();
+    log(`📋 Page ${pageNum}: Detected ${initialCards.length} initial job cards at top.`, 'info');
 
     while (!isHalted && scrollCycles < MAX_PAGE_CYCLES) {
       // 1. Check if session has been stopped or capped
@@ -1319,7 +1825,7 @@
       const unprocessed = [];
       for (const card of rawCards) {
         const jid = extractCardJobId(card);
-        const cardKey = jid ? String(jid) : (card.innerText?.slice(0, 50) || '');
+        const cardKey = jid ? String(jid) : (extractCardFallbackKey(card) || '');
         if (cardKey && !processedThisPage.has(cardKey)) {
           unprocessed.push({ card, cardKey });
         }
@@ -1411,7 +1917,8 @@
   }
 
   async function runCrawlLoop() {
-    if (isRunning) return;
+    if (isRunning || isLaunching) return;
+    isLaunching = true;
 
     // Check tab authorization
     try {
@@ -1424,13 +1931,16 @@
       });
       if (!auth || !auth.isAllowed) {
         console.log('[LinkedIn Auto-Applier] Tab is not the active session tab. Crawler will remain idle.');
+        isLaunching = false;
         return;
       }
     } catch (_) {
+      isLaunching = false;
       return;
     }
 
     isRunning = true;
+    isLaunching = false;
     isHalted = false;
 
     log('Starting LinkedIn Auto-Applier crawler loop...', 'info');
@@ -1443,7 +1953,28 @@
       const settings = session.settings || profile.autoApplierSettings || {};
       const maxJobs = settings.maxJobsPerSession || 0; // 0 = uncapped
 
-      // Guard: If currently on a standalone /jobs/view/ page, redirect back to search results
+      // Guard 1: If landed on global search /search/results/ (Pic 1), auto-click "Jobs" pill to transition to /jobs/search-results/ (Pic 2)
+      if (window.location.pathname.includes('/search/results/')) {
+        log('🔍 Global search results detected (/search/results/). Clicking "Jobs" tab...', 'info');
+        updateFloatingPill('Clicking "Jobs" tab...');
+        const controls = Array.from(document.querySelectorAll('button, a')).filter(el => isElementVisible(el));
+        const jobsPill = controls.find(el => {
+          if (el.closest('header, nav.global-nav, .global-nav, #msg-overlay')) return false;
+          const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+          return txt === 'jobs' || aria === 'jobs' || (el.tagName === 'A' && /\/jobs\/search/i.test(el.getAttribute('href') || '') && txt.startsWith('show all'));
+        });
+        if (jobsPill) {
+          triggerClick(jobsPill);
+          await sleep(3000);
+        } else {
+          const currentQuery = session.queryQueue?.[session.currentQueryIndex] || settings.targetJobQuery || profile.work?.targetRole?.jobTitle || 'Data Analyst';
+          window.location.href = buildLinkedInSearchUrl(currentQuery, settings);
+          return;
+        }
+      }
+
+      // Guard 2: If currently on a standalone /jobs/view/ page, redirect back to search results
       if (window.location.pathname.includes('/jobs/view')) {
         log('⚠️ Detected standalone job view page (/jobs/view/). Redirecting back to search results...', 'warning');
         updateFloatingPill('Redirecting to search page...');
@@ -1560,9 +2091,22 @@
   chrome.storage.onChanged.addListener((changes, namespace) => {
     if (namespace === 'local' && changes.autoApplySession) {
       const newSession = changes.autoApplySession.newValue;
+      const oldSession = changes.autoApplySession.oldValue;
       if (newSession && newSession.isRunning && !isRunning) {
-        runCrawlLoop();
+        // Delay slightly so if tabs.update is reloading the page, the dying page unloads rather than racing
+        const launchedSessionId = newSession.sessionId;
+        setTimeout(() => {
+          if (!isRunning && !isHalted) {
+            chrome.storage.local.get(['autoApplySession'], (res) => {
+              if (res?.autoApplySession?.isRunning && res.autoApplySession.sessionId === launchedSessionId && !isRunning) {
+                runCrawlLoop();
+              }
+            });
+          }
+        }, 1600);
       } else if (newSession && !newSession.isRunning && isRunning) {
+        isHalted = true;
+      } else if (newSession && oldSession && newSession.sessionId !== oldSession.sessionId && isRunning) {
         isHalted = true;
       }
     }
