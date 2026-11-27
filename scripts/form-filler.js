@@ -590,8 +590,10 @@
           }
         }
 
-        // 3. Text, number, tel, email inputs and textareas
-        const inputs = Array.from(container.querySelectorAll('input[type="text"], input[type="email"], input[type="tel"], input[type="number"], input[type="url"], textarea'));
+        // 3. Text, number, tel, email, url, or default typeless React <input>s and textareas
+        const rawInputs = Array.from(container.querySelectorAll('input, textarea'));
+        const nonTextTypes = new Set(['hidden', 'radio', 'checkbox', 'file', 'submit', 'button', 'reset', 'image', 'search']);
+        const inputs = rawInputs.filter(el => el.tagName === 'TEXTAREA' || !nonTextTypes.has((el.type || 'text').toLowerCase()));
         for (const input of inputs) {
           if (!processedInputs.has(input)) {
             processedInputs.add(input);

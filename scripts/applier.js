@@ -927,17 +927,16 @@
 
     while (Date.now() - start < maxWaitMs) {
       const ff = window.LinkedInAutoFormFiller;
-      if (!ff) return { closed: true, errorToast: sawErrorToast };
+      if (!ff) return { closed: true, errorToast: sawErrorToast, notSubmitted: false };
 
       if (waitForConfirmation && !sawErrorToast) {
         const errTxt = ff.getSubmissionErrorToast?.();
         if (errTxt) {
           sawErrorToast = errTxt;
           log(`⚠️ LinkedIn reported a submission error toast: "${errTxt}"`, 'warning');
-          // Close any open modal cleanly without falsely marking the job as Applied
           ff.closeModal?.(document, { preferDone: false });
           await sleep(550);
-          return { closed: !(ff.hasOpenModal?.()), errorToast: sawErrorToast };
+          return { closed: !(ff.hasOpenModal?.()), errorToast: sawErrorToast, notSubmitted: true };
         }
       }
 
@@ -946,6 +945,25 @@
       if (submitted) sawSubmittedPopup = true;
 
       if (modal) {
+        // Right after clicking Submit, give LinkedIn up to 3.5s for the POST to resolve
+        // into "Application sent" (or auto-close/error) before dismissing a non-submitted dialog
+        if (waitForConfirmation && !submitted) {
+          const elapsed = Date.now() - start;
+          const validationErrors = elapsed >= 900 ? (ff.getValidationErrors?.(modal) || []) : [];
+          if (validationErrors.length === 0 && elapsed < 3500) {
+            await sleep(300);
+            continue;
+          }
+          // Still stuck on non-submitted Easy Apply dialog -> close/discard and do NOT mark Applied
+          closeAttempts++;
+          ff.closeModal?.(document, { preferDone: false });
+          await sleep(550);
+          if (!ff.hasOpenModal?.()) {
+            return { closed: true, errorToast: sawErrorToast, notSubmitted: true };
+          }
+          continue;
+        }
+
         closeAttempts++;
         const clicked = ff.closeModal?.(document, { preferDone: closeAttempts >= 4 });
         if (clicked) {
@@ -956,21 +974,26 @@
         await sleep(550);
         if (!ff.hasOpenModal?.() && (!waitForConfirmation || sawSubmittedPopup || Date.now() - start >= 2400)) {
           await sleep(450);
-          if (!ff.hasOpenModal?.()) return { closed: true, errorToast: sawErrorToast };
+          if (!ff.hasOpenModal?.()) {
+            const finalErr = waitForConfirmation && !sawErrorToast ? ff.getSubmissionErrorToast?.() : sawErrorToast;
+            return { closed: true, errorToast: finalErr || null, notSubmitted: Boolean(finalErr) };
+          }
         }
         continue;
       }
 
-      // If no modal is visible right after clicking Submit, wait briefly in case "Application sent" animation or error toast is still mounting
+      // Wait briefly after Submit in case "Application sent" animation or error toast is still mounting
       if (waitForConfirmation && !sawSubmittedPopup && (Date.now() - start) < 2200) {
         await sleep(350);
         continue;
       }
 
-      return { closed: true, errorToast: sawErrorToast };
+      const finalErr = waitForConfirmation && !sawErrorToast ? ff.getSubmissionErrorToast?.() : sawErrorToast;
+      return { closed: true, errorToast: finalErr || null, notSubmitted: Boolean(finalErr) };
     }
 
-    return { closed: !(window.LinkedInAutoFormFiller?.hasOpenModal?.()), errorToast: sawErrorToast };
+    const stillOpen = Boolean(window.LinkedInAutoFormFiller?.hasOpenModal?.());
+    return { closed: !stillOpen, errorToast: sawErrorToast, notSubmitted: Boolean(waitForConfirmation && !sawSubmittedPopup) };
   }
 
   async function executeEasyApplyFlow(profile, settings, applyBtn = null) {
@@ -1081,8 +1104,8 @@
       const advRes = await window.LinkedInAutoFormFiller?.advanceOrSubmit(currentModal, settings);
       if (advRes?.action === 'submitted') {
         log('Clicked Submit application button! Waiting for confirmation...', 'info');
-        const waitRes = await waitAndCloseEasyApplyModals(7500, true);
-        if (waitRes?.errorToast) {
+        const waitRes = await waitAndCloseEasyApplyModals(8500, true);
+        if (waitRes?.errorToast || waitRes?.notSubmitted) {
           await sleep(1500);
           return { success: false, reason: 'submission_error' };
         }
@@ -1402,7 +1425,7 @@
     for (const link of candidateLinks) {
       if (isInsideDetailsPaneOrNav(link, detailsPane)) continue;
       const rawHref = link.getAttribute('href') || '';
-      if (rawHref === '#') continue;
+      if (!rawHref || rawHref === '#') continue;
 
       const cardContainer = link.closest(
         'li.jobs-search-results__list-item, li.scaffold-layout__list-item, li[data-occludable-job-id], [data-occludable-job-id], div.job-card-container, div[data-view-name="job-card"], div[role="button"][componentkey^="job-card-component-ref-"], div[data-job-id], div.artdeco-entity-lockup, div.base-card, div[data-entity-urn*="jobPosting"], li, div[role="listitem"]'
@@ -1536,6 +1559,14 @@
     const jobUrl = /^\d{6,14}$/.test(String(jobId)) ? `https://www.linkedin.com/jobs/view/${jobId}/` : window.location.href;
 
     log(`🔍 Inspecting: "${jobTitle}" at "${company}" (${location})`, 'info');
+
+    // Safety: skip if extracted title is a non-job banner (should normally be caught by getRenderedJobCards)
+    const bannerTitles = ['are these results helpful', 'see jobs where', 'try premium', 'activate premium', 'get job alerts', 'how ai search works', 'how promoted jobs'];
+    if (!jobTitle || bannerTitles.some(b => jobTitle.toLowerCase().includes(b))) {
+      log(`⏭️ Skipped: Detected non-job banner element as card ("${jobTitle}"). Ignoring.`, 'info');
+      card.style.outline = originalOutline;
+      return 'skipped_banner';
+    }
 
     function escapeRegex(str) {
       return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -2233,12 +2264,12 @@
 
         if (existingCards.length === 0) {
           emptyWaitCount++;
-          if (emptyWaitCount <= 4) {
-            log(`Waiting for LinkedIn job listings to load (${emptyWaitCount}/4)...`, 'info');
-            await sleep(2500);
+          if (emptyWaitCount <= 6) {
+            log(`Waiting for LinkedIn job listings to load (${emptyWaitCount}/6)...`, 'info');
+            await sleep(3000);
             continue;
           }
-          log('⚠️ No job listings found on this page after 4 attempts. Checking next steps...', 'warning');
+          log('⚠️ No job listings found on this page after 6 attempts. Checking next steps...', 'warning');
           const hasNext = await navigateToNextPage(currentPageNumber);
           if (!hasNext) {
             log('No further pages found for current search query.', 'info');
