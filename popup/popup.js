@@ -87,6 +87,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   const profNotice = document.getElementById('prof-notice');
   const profCurrSalary = document.getElementById('prof-curr-salary');
   const profExpSalary = document.getElementById('prof-exp-salary');
+  const profDegree = document.getElementById('prof-degree');
+  const profGpa = document.getElementById('prof-gpa');
   const btnSaveProfile = document.getElementById('btn-save-profile');
 
   // Screening Q&A Bank elements
@@ -257,6 +259,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     profNotice.value = tgt.noticePeriod || 'Immediate / 15 Days';
     profCurrSalary.value = cur.currentSalary || '';
     profExpSalary.value = tgt.expectedSalary || '';
+
+    const edu = currentProfile.education || {};
+    if (profDegree) profDegree.value = edu.degree || '';
+    if (profGpa) profGpa.value = edu.cgpa || edu.gpa || '';
 
     // Hydrate QA Bank
     renderQaBank(currentProfile.screening || []);
@@ -714,6 +720,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     currentProfile.work.currentRole.currentSalary = profCurrSalary.value.trim();
     currentProfile.work.targetRole.expectedSalary = profExpSalary.value.trim();
     currentProfile.work.targetRole.noticePeriod = profNotice.value.trim();
+
+    if (!currentProfile.education) currentProfile.education = {};
+    if (profDegree) currentProfile.education.degree = profDegree.value.trim();
+    if (profGpa) {
+      const gpaVal = profGpa.value.trim();
+      currentProfile.education.cgpa = gpaVal;
+      currentProfile.education.gpa = gpaVal;
+    }
 
     await chrome.storage.local.set({ userProfile: currentProfile });
     btnSaveProfile.textContent = '✅ Details Saved!';

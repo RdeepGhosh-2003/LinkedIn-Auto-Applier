@@ -208,7 +208,7 @@
   function expectsNumericValue(input, lowerLabel = '') {
     if (!input) return false;
     if (input.type === 'number' || input.inputMode === 'numeric' || input.inputMode === 'decimal') return true;
-    return /\b(years|how many|number of|numeric|whole number|in days|days|months|ctc|salary|lpa|compensation)\b/i.test(lowerLabel);
+    return /\b(years|how many|number of|numeric|whole number|in days|days|months|ctc|salary|lpa|compensation|cgpa|gpa|grade point|marks|percentage|percent|score)\b/i.test(lowerLabel);
   }
 
   const FormFiller = {
@@ -606,7 +606,11 @@
 
               if (valToFill !== null && needsNumber) {
                 const numericVal = extractNumericString(valToFill);
-                if (numericVal !== '') valToFill = numericVal;
+                if (numericVal !== '') {
+                  valToFill = numericVal;
+                } else {
+                  valToFill = null;
+                }
               }
 
               if (valToFill !== null && valToFill !== '') {
@@ -617,6 +621,10 @@
                 let fallbackVal = null;
                 if (lowerLabel.includes('years of experience') || lowerLabel.includes('how many years') || lowerLabel.includes('total experience') || lowerLabel.includes('relevant experience')) {
                   fallbackVal = extractNumericString(profile.work?.currentRole?.yearsExperience) || '1';
+                } else if (lowerLabel.includes('cgpa') || lowerLabel.includes('gpa') || lowerLabel.includes('grade point')) {
+                  fallbackVal = profile.education?.cgpa || profile.education?.gpa || '8.0';
+                } else if (lowerLabel.includes('percentage') || lowerLabel.includes('marks')) {
+                  fallbackVal = profile.education?.percentage || '80';
                 } else if (lowerLabel.includes('notice period') || lowerLabel.includes('how soon') || lowerLabel.includes('availability') || lowerLabel.includes('how many days')) {
                   const np = profile.work?.targetRole?.noticePeriod || '15';
                   fallbackVal = needsNumber ? (extractNumericString(np) || '15') : np;

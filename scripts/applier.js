@@ -341,7 +341,7 @@
 
     // 1. Explicit Freshers / Entry-level indicators in title/badges or explicit phrasing
     if (/\b(fresher|entry level|intern|trainee)\b/i.test(titleAndBadges) ||
-        /\b(0\s*-\s*1\s*(?:years?|yrs?)|0\s*-\s*2\s*(?:years?|yrs?)|no experience required|freshers(?:\s+are)?\s+welcome|0\+?\s*years?\s+(?:of\s+)?experience)\b/i.test(fullText)) {
+        /\b(0\s*-\s*[1-5]\s*(?:years?|yrs?)|0\s*to\s*[1-5]\s*(?:years?|yrs?)|no experience required|freshers(?:\s+are)?\s+welcome|0\+?\s*years?\s+(?:of\s+)?experience)\b/i.test(fullText)) {
       return 0;
     }
 

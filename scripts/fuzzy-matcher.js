@@ -85,7 +85,15 @@
     },
     {
       key: 'degree',
-      patterns: ['degree', 'qualification', 'bachelor', 'master', 'education degree', 'highest level of education', 'degree level', 'degree achieved', 'education']
+      patterns: ['degree', 'bachelor', 'master', 'education degree', 'highest level of education', 'degree level', 'degree achieved']
+    },
+    {
+      key: 'gpa',
+      patterns: ['cgpa', 'gpa', 'grade point', 'grade point average', 'highest educational qualification cgpa', 'cgpa in your highest educational qualification', 'academic score']
+    },
+    {
+      key: 'percentage',
+      patterns: ['percentage', 'percent', 'marks', 'academic percentage', '10th percentage', '12th percentage', 'graduation percentage']
     },
     {
       key: 'major',
@@ -331,6 +339,16 @@
         case 'degree':
           if (isValid(e.degree)) return e.degree;
           break;
+        case 'gpa':
+          if (isValid(e.cgpa)) return e.cgpa;
+          if (isValid(e.gpa)) return e.gpa;
+          if (isValid(e.percentage)) return e.percentage;
+          return '8.0';
+        case 'percentage':
+          if (isValid(e.percentage)) return e.percentage;
+          if (isValid(e.cgpa)) return String(Math.round(parseFloat(e.cgpa) * 9.5));
+          if (isValid(e.gpa)) return String(Math.round(parseFloat(e.gpa) * 9.5));
+          return '80';
         case 'major':
           if (isValid(e.major)) return e.major;
           if (isValid(e.fieldOfStudy)) return e.fieldOfStudy;
@@ -382,7 +400,10 @@
         }
       }
 
-      // 2. Canonical Profile Mappings
+      // 2. Canonical Profile Mappings (find the best matching canonical mapping)
+      let bestProfileMatch = null;
+      let maxProfileScore = -1;
+
       for (const mapping of CANONICAL_PROFILE_MAP) {
         for (const pattern of mapping.patterns) {
           const normPattern = this.normalizeString(pattern);
@@ -396,14 +417,25 @@
             }
           }
 
-          if (score >= this.confidenceThreshold) {
+          // Grade/Score guard: questions asking for grades/CGPA/marks/percentage must NEVER match degree/major/university
+          if (['degree', 'major', 'university', 'graduationYear'].includes(mapping.key)) {
+            const gradeKeywords = ['cgpa', 'gpa', 'grade', 'marks', 'percentage', 'percent', 'score'];
+            if (gradeKeywords.some(kw => normCleanLabel.includes(kw))) {
+              score = 0;
+            }
+          }
+
+          if (score >= this.confidenceThreshold && score > maxProfileScore) {
             const val = this.resolveProfileValue(mapping.key, profileData);
             if (val !== undefined && val !== null && String(val).trim() !== '') {
-              return { source: 'profile', key: mapping.key, value: val, score };
+              maxProfileScore = score;
+              bestProfileMatch = { source: 'profile', key: mapping.key, value: val, score };
             }
           }
         }
       }
+
+      if (bestProfileMatch) return bestProfileMatch;
 
       return null;
     }

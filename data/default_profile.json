@@ -30,9 +30,20 @@
     "degree": "Bachelor's Degree",
     "major": "Computer Science / Information Systems",
     "university": "Your University",
-    "graduationYear": "2023"
+    "graduationYear": "2023",
+    "cgpa": "8.0",
+    "gpa": "8.0",
+    "percentage": "80"
   },
   "screening": [
+    {
+      "keywords": "cgpa, gpa, grade point, what was your cgpa, highest educational qualification cgpa",
+      "answer": "8.0"
+    },
+    {
+      "keywords": "percentage, marks, academic percentage, 10th percentage, 12th percentage, graduation percentage",
+      "answer": "80"
+    },
     {
       "keywords": "authorized, legally authorized, legal right to work, eligible to work",
       "answer": "Yes"
