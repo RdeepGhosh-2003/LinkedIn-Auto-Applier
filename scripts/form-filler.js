@@ -340,8 +340,9 @@
 
       const clickDiscardIfPresent = () => {
         const confirmBtns = Array.from(doc.querySelectorAll('dialog button, [data-testid="dialog"] button, div.artdeco-modal button, div[role="dialog"] button, [role="dialog"] button, button')).filter(b => isVisible(b, true));
-        const discardBtn = doc.querySelector('button[data-control-name="discard_application_confirm_btn"], button[data-test-dialog-primary-btn]') ||
-          confirmBtns.find(b => (b.textContent || '').trim().toLowerCase() === 'discard');
+        const discardBtn =
+          confirmBtns.find(b => (b.textContent || '').trim().toLowerCase() === 'discard') ||
+          doc.querySelector('button[data-control-name="discard_application_confirm_btn"], button[data-test-dialog-primary-btn]');
         if (discardBtn) {
           dispatchReactClick(discardBtn);
           return true;
@@ -542,7 +543,15 @@
                   unhandledRequired.push({ type: 'radio', label: legend, element: groupScope });
                 }
               } else {
-                unhandledRequired.push({ type: 'radio', label: legend, element: groupScope });
+                const isResumePicker = !radioLabels.some(l => l === 'yes' || l === 'no') &&
+                  (/\bresume\b/i.test(`${legend} ${groupScope.textContent || ''} ${modal.textContent || ''}`) ||
+                   radioLabels.every(l => l === '' || /\.(?:pdf|docx?|rtf)$/i.test(l)));
+                if (isResumePicker && radios[0]) {
+                  dispatchReactRadio(radios[0]);
+                  filled++;
+                } else {
+                  unhandledRequired.push({ type: 'radio', label: legend, element: groupScope });
+                }
               }
             }
           }

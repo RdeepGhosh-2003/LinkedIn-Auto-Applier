@@ -61,7 +61,7 @@
     },
     {
       key: 'yearsExperience',
-      patterns: ['years of experience', 'overall experience', 'total experience', 'how many years of experience', 'experience in years', 'years of relevant experience']
+      patterns: ['years of experience', 'years of work experience', 'overall experience', 'total experience', 'how many years of experience', 'how many years of work experience', 'experience in years', 'years of relevant experience']
     },
     {
       key: 'expectedSalary',
@@ -228,11 +228,6 @@
         } catch (_) {}
       }
 
-      if (!rawText && closestField) {
-        const legendEl = closestField.querySelector('legend, .fb-dash-form-element__label, .artdeco-form-element__label, label');
-        if (legendEl && (!isRadio || !legendEl.getAttribute('for'))) rawText = legendEl.textContent;
-      }
-
       if (!rawText && !isRadio && inputEl) {
         const wrappingLabel = inputEl.closest('label');
         if (wrappingLabel) rawText = wrappingLabel.textContent;
@@ -246,6 +241,11 @@
           const textParts = labelIds.map(id => doc.getElementById(id)?.textContent?.trim()).filter(Boolean);
           if (textParts.length > 0) rawText = textParts.join(' ');
         }
+      }
+
+      if (!rawText && closestField) {
+        const legendEl = closestField.querySelector('legend, .fb-dash-form-element__label, .artdeco-form-element__label, label');
+        if (legendEl && (!isRadio || !legendEl.getAttribute('for'))) rawText = legendEl.textContent;
       }
 
       if (!rawText && parentContainer && parentContainer.tagName !== 'DIALOG' && parentContainer.getAttribute('data-testid') !== 'dialog' && parentContainer.getAttribute('role') !== 'dialog') {

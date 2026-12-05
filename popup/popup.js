@@ -261,8 +261,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     profExpSalary.value = tgt.expectedSalary || '';
 
     const edu = currentProfile.education || {};
-    if (profDegree) profDegree.value = edu.degree || '';
-    if (profGpa) profGpa.value = edu.cgpa || edu.gpa || '';
+    if (profDegree) profDegree.value = edu.degree || "Bachelor's Degree";
+    if (profGpa) profGpa.value = edu.cgpa || edu.gpa || '8.0';
 
     // Hydrate QA Bank
     renderQaBank(currentProfile.screening || []);

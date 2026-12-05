@@ -638,7 +638,7 @@
 
   function extractCardLines(card) {
     if (!card) return [];
-    const ignoreRe = /^(?:promoted|viewed|saved|easy apply|saved\s*[·•|]\s*easy apply|be an early applicant|\d+\s+(?:school\s+)?alumni\s+work\s+here|\d+\s+connections?\s+work\s+here|\d+\s+(?:minute|hour|day|week|month|second)s?\s+ago|actively\s+reviewing(?:\s+applicants)?|within\s+\d+|dismiss)$/i;
+    const ignoreRe = /^(?:promoted|viewed|saved|easy apply|(?:saved|viewed)(?:\s*[·•|]\s*(?:easy apply|be an early applicant))*|be an early applicant(?:\s*[·•|]\s*easy apply)?|\d+\s+(?:school\s+)?alumni\s+work\s+here|\d+\s+connections?\s+work\s+here|\d+\s+(?:minute|hour|day|week|month|second)s?\s+ago|actively\s+reviewing(?:\s+applicants)?|within\s+\d+|dismiss)$/i;
     return (card.innerText || card.textContent || '')
       .split(/\r?\n/)
       .map(s => s.replace(/\s*with verification\s*/gi, '').replace(/\s+/g, ' ').trim())
@@ -1492,6 +1492,16 @@
     // Never click inside the card's "Dismiss" button!
     if (clickable && clickable.tagName === 'BUTTON' && (clickable.getAttribute('aria-label') || '').toLowerCase().includes('dismiss')) {
       clickable = card;
+    }
+
+    // For SDUI <div role="button"> cards, clicking the non-dismiss title <p>/<span> bubbles through
+    // both inner SDUI wrappers and the outer role="button" without hitting any button/link
+    if (clickable === card && card.matches?.('[role="button"][componentkey^="job-card-component-ref-"]')) {
+      const innerTitleTarget = Array.from(card.querySelectorAll('p span[aria-hidden="true"], p'))
+        .find(el => isElementVisible(el) && !el.closest('button, a'));
+      if (innerTitleTarget) {
+        clickable = innerTitleTarget;
+      }
     }
 
     try {
