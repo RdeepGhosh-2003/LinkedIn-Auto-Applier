@@ -249,6 +249,7 @@ async function handleStartAutoApply(customSettings) {
   const newSession = {
     sessionId,
     isRunning: true,
+    isPaused: false,
     tabId: targetTab.id,
     startTime: Date.now(),
     settings,
@@ -316,6 +317,7 @@ async function handleStopAutoApply() {
   const data = await chrome.storage.local.get(['autoApplySession', 'sessionHistory']);
   const session = data.autoApplySession || {};
   session.isRunning = false;
+  session.isPaused = false;
 
   if (session.startTime) {
     const sessionHistory = data.sessionHistory || [];
@@ -352,6 +354,32 @@ async function handleStopAutoApply() {
 
   chrome.runtime.sendMessage({ action: 'SESSION_STOPPED' }).catch(() => {});
   return { success: true };
+}
+
+async function handleSetPaused(paused) {
+  const data = await chrome.storage.local.get(['autoApplySession']);
+  const session = data.autoApplySession || {};
+  if (!session.isRunning) {
+    return { success: false, error: 'No active auto-apply session' };
+  }
+
+  session.isPaused = Boolean(paused);
+  await chrome.storage.local.set({ autoApplySession: session });
+
+  const msg = session.isPaused
+    ? '⏸️ Auto-Apply session paused by user. Click Resume to continue.'
+    : '▶️ Auto-Apply session resumed by user.';
+  await appendSessionLog(msg, session.isPaused ? 'warning' : 'info');
+
+  if (session.tabId) {
+    chrome.tabs.sendMessage(session.tabId, { action: 'PAUSE_STATE_CHANGED', isPaused: session.isPaused }).catch(() => {});
+  }
+  chrome.runtime.sendMessage({
+    action: session.isPaused ? 'SESSION_PAUSED' : 'SESSION_RESUMED',
+    session
+  }).catch(() => {});
+
+  return { success: true, isPaused: session.isPaused, session };
 }
 
 async function handleSaveJob(job) {
@@ -453,6 +481,7 @@ async function handleSessionCompleted(summary = {}) {
   const data = await chrome.storage.local.get(['autoApplySession', 'sessionHistory']);
   const session = data.autoApplySession || {};
   session.isRunning = false;
+  session.isPaused = false;
 
   if (session.startTime) {
     const sessionHistory = data.sessionHistory || [];
@@ -513,6 +542,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   if (request.action === 'STOP_AUTO_APPLY') {
     handleStopAutoApply()
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (request.action === 'PAUSE_AUTO_APPLY' || request.action === 'RESUME_AUTO_APPLY') {
+    handleSetPaused(request.action === 'PAUSE_AUTO_APPLY')
       .then(res => sendResponse(res))
       .catch(err => sendResponse({ success: false, error: err.message }));
     return true;

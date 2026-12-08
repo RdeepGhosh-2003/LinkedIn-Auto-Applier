@@ -13,6 +13,7 @@
   let isRunning = false;
   let isLaunching = false;
   let isHalted = false;
+  let isPaused = false;
   let isStalledForUser = false;
   let processedJobIds = new Set();
   const appliedJobIdSet = new Set();
@@ -251,6 +252,42 @@
     } catch (_) {}
   }
 
+  function syncFloatingPillState(pill, isDone = false) {
+    if (!pill) return;
+    const dot = pill.querySelector('#pill-dot');
+    const pauseBtn = pill.querySelector('#pill-pause-btn');
+    const stopBtn = pill.querySelector('#pill-stop-btn');
+
+    if (isDone) {
+      if (dot) { dot.style.background = '#0a66c2'; dot.style.boxShadow = 'none'; }
+      if (pauseBtn) pauseBtn.style.display = 'none';
+      if (stopBtn) {
+        stopBtn.textContent = '✕ Close';
+        stopBtn.style.background = '#475569';
+        stopBtn.onclick = () => pill.remove();
+      }
+      return;
+    }
+
+    if (pauseBtn) {
+      pauseBtn.style.display = 'inline-block';
+      if (isPaused) {
+        pauseBtn.textContent = '▶ Resume';
+        pauseBtn.style.background = '#10b981';
+        pauseBtn.style.color = '#ffffff';
+      } else {
+        pauseBtn.textContent = '⏸ Pause';
+        pauseBtn.style.background = '#f59e0b';
+        pauseBtn.style.color = '#0f172a';
+      }
+    }
+    if (dot) {
+      const color = isPaused ? '#f59e0b' : '#10b981';
+      dot.style.background = color;
+      dot.style.boxShadow = `0 0 8px ${color}`;
+    }
+  }
+
   function updateFloatingPill(text, isDone = false) {
     let pill = document.getElementById('linkedin-auto-applier-pill');
     if (!pill) {
@@ -260,10 +297,21 @@
         <div style="position: fixed; bottom: 20px; right: 20px; z-index: 2147483647; background: #0f172a; color: #f8fafc; border: 1px solid #0a66c2; box-shadow: 0 10px 25px rgba(0,0,0,0.5); border-radius: 30px; padding: 8px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 10px; cursor: default;">
           <span id="pill-dot" style="width: 8px; height: 8px; border-radius: 50%; background: #10b981; box-shadow: 0 0 8px #10b981; display: inline-block;"></span>
           <span id="pill-text">${text}</span>
+          <button id="pill-pause-btn" style="background: #f59e0b; color: #0f172a; border: none; border-radius: 12px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer;">⏸ Pause</button>
           <button id="pill-stop-btn" style="background: #ef4444; color: white; border: none; border-radius: 12px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer;">⏹ Stop</button>
         </div>
       `;
       document.body.appendChild(pill);
+      pill.querySelector('#pill-pause-btn').addEventListener('click', () => {
+        const nextPaused = !isPaused;
+        isPaused = nextPaused;
+        syncFloatingPillState(pill, false);
+        const pillTextEl = pill.querySelector('#pill-text');
+        if (pillTextEl) {
+          pillTextEl.textContent = nextPaused ? '⏸ Paused — Click Resume' : '▶️ Resuming Auto-Apply...';
+        }
+        chrome.runtime.sendMessage({ action: nextPaused ? 'PAUSE_AUTO_APPLY' : 'RESUME_AUTO_APPLY' }).catch(() => {});
+      });
       pill.querySelector('#pill-stop-btn').addEventListener('click', () => {
         chrome.runtime.sendMessage({ action: 'STOP_AUTO_APPLY' }).catch(() => {});
         pill.remove();
@@ -271,18 +319,31 @@
     }
 
     const pillText = pill.querySelector('#pill-text');
-    if (pillText) pillText.textContent = text;
+    if (pillText) pillText.textContent = (isPaused && !isDone) ? '⏸ Paused — Click Resume' : text;
+    syncFloatingPillState(pill, isDone);
+  }
 
-    if (isDone) {
-      const dot = pill.querySelector('#pill-dot');
-      if (dot) { dot.style.background = '#0a66c2'; dot.style.boxShadow = 'none'; }
-      const btn = pill.querySelector('#pill-stop-btn');
-      if (btn) {
-        btn.textContent = '✕ Close';
-        btn.style.background = '#475569';
-        btn.onclick = () => pill.remove();
-      }
+  async function waitIfPaused(resumeMessage = '') {
+    if (!isPaused || isHalted) return false;
+    updateFloatingPill('⏸ Paused — Click Resume');
+    while (isPaused && !isHalted) {
+      await sleep(400);
+      try {
+        const res = await chrome.storage.local.get(['autoApplySession']);
+        if (res?.autoApplySession) {
+          if (!res.autoApplySession.isRunning) {
+            isHalted = true;
+            isPaused = false;
+            break;
+          }
+          isPaused = Boolean(res.autoApplySession.isPaused);
+        }
+      } catch (_) {}
     }
+    if (!isHalted && isRunning && resumeMessage) {
+      updateFloatingPill(resumeMessage);
+    }
+    return true;
   }
 
   function removeFloatingPill() {
@@ -293,7 +354,7 @@
   function log(message, type = 'info') {
     console.log(`[LinkedIn Auto-Applier] ${message}`);
     chrome.runtime.sendMessage({ action: 'APPEND_LOG', message, logType: type }).catch(() => {});
-    if (isRunning) updateFloatingPill(message.slice(0, 48));
+    if (isRunning && !isPaused) updateFloatingPill(message.slice(0, 48));
   }
 
   function triggerClick(el) {
@@ -1027,6 +1088,7 @@
     let consecutiveUnchanged = 0;
 
     while (stepCount < maxSteps) {
+      await waitIfPaused(`Easy Apply Step ${stepCount + 1}...`);
       if (isHalted) {
         await waitAndCloseEasyApplyModals(3000, false);
         return { success: false, reason: 'halted' };
@@ -1099,6 +1161,11 @@
       }
 
       await humanDelay(Math.max(1100, settings?.stepDelayMs || 1100));
+      await waitIfPaused(`Easy Apply Step ${stepCount}...`);
+      if (isHalted) {
+        await waitAndCloseEasyApplyModals(3000, false);
+        return { success: false, reason: 'halted' };
+      }
 
       // Advance or Submit
       const advRes = await window.LinkedInAutoFormFiller?.advanceOrSubmit(currentModal, settings);
@@ -1774,6 +1841,12 @@
       return 'skipped_already_applied';
     }
 
+    await waitIfPaused(`Inspecting "${jobTitle.slice(0, 32)}"...`);
+    if (isHalted) {
+      card.style.outline = originalOutline;
+      return 'halted';
+    }
+
     // Subcase A: "Easy Apply" -> AUTO-APPLY
     if (applyInfo.type === 'easy_apply') {
       if (reqExp === null && settings?.unlistedExpAction === 'save') {
@@ -1794,6 +1867,10 @@
       triggerClick(applyInfo.element);
 
       const result = await executeEasyApplyFlow(profile, settings, applyInfo.element);
+      if (result.reason === 'halted') {
+        card.style.outline = originalOutline;
+        return 'halted';
+      }
       if (result.success) {
         chrome.runtime.sendMessage({
           action: 'JOB_APPLIED',
@@ -2038,6 +2115,9 @@
     log(`📋 Page ${pageNum}: Detected ${initialCards.length} initial job cards at top.`, 'info');
 
     while (!isHalted && scrollCycles < MAX_PAGE_CYCLES && cardsEvaluatedLoop < MAX_CARDS_PER_PAGE) {
+      await waitIfPaused(`📄 Crawling Page ${pageNum}...`);
+      if (isHalted) break;
+
       // 1. Check if session has been stopped or capped
       const freshData = await chrome.storage.local.get(['autoApplySession']);
       if (!freshData.autoApplySession?.isRunning) {
@@ -2196,8 +2276,11 @@
       const data = await chrome.storage.local.get(['userProfile', 'autoApplySession']);
       const profile = data.userProfile || {};
       const session = data.autoApplySession || {};
+      isPaused = Boolean(session.isPaused);
       const settings = session.settings || profile.autoApplierSettings || {};
       const maxJobs = settings.maxJobsPerSession || 0; // 0 = uncapped
+      await waitIfPaused('Resuming Auto-Apply...');
+      if (isHalted) return;
 
       // Guard 1: If landed on global search /search/results/ (Pic 1), auto-click "Jobs" pill or "Show all" Jobs link to transition to /jobs/search-results/ (Pic 2)
       if (window.location.pathname.includes('/search/results/')) {
@@ -2299,6 +2382,7 @@
 
         const scannedOnPage = await crawlCurrentPage(profile, settings, maxJobs, currentPageNumber);
 
+        await waitIfPaused('Searching for next page...');
         if (isHalted) break;
 
         const hasNext = await navigateToNextPage(currentPageNumber);
@@ -2321,6 +2405,7 @@
       log(`Error in crawl loop: ${err.message}`, 'error');
     } finally {
       isRunning = false;
+      isPaused = false;
       log('LinkedIn Auto-Applier crawler stopped.', 'info');
     }
   }
@@ -2329,10 +2414,24 @@
     if (request.action === 'HALT_SESSION') {
       isHalted = true;
       isRunning = false;
+      isPaused = false;
       isStalledForUser = false;
       removeFloatingPill();
       log('Session halted by user request.', 'warning');
       sendResponse({ status: 'halted' });
+      return true;
+    }
+    if (request.action === 'PAUSE_STATE_CHANGED') {
+      isPaused = Boolean(request.isPaused);
+      const pill = document.getElementById('linkedin-auto-applier-pill');
+      if (pill) {
+        const pillText = pill.querySelector('#pill-text');
+        if (pillText) pillText.textContent = isPaused ? '⏸ Paused — Click Resume' : '▶️ Resuming Auto-Apply...';
+        syncFloatingPillState(pill, false);
+      } else if (isRunning) {
+        updateFloatingPill(isPaused ? '⏸ Paused — Click Resume' : '▶️ Resuming Auto-Apply...');
+      }
+      sendResponse({ status: isPaused ? 'paused' : 'resumed' });
       return true;
     }
     if (request.action === 'PLAY_ALERT_CHIME') {
@@ -2346,6 +2445,15 @@
     if (namespace === 'local' && changes.autoApplySession) {
       const newSession = changes.autoApplySession.newValue;
       const oldSession = changes.autoApplySession.oldValue;
+      if (newSession) {
+        isPaused = Boolean(newSession.isRunning && newSession.isPaused);
+        const pill = document.getElementById('linkedin-auto-applier-pill');
+        if (pill && isRunning) {
+          const pillText = pill.querySelector('#pill-text');
+          if (isPaused && pillText) pillText.textContent = '⏸ Paused — Click Resume';
+          syncFloatingPillState(pill, false);
+        }
+      }
       if (newSession && newSession.isRunning && !isRunning) {
         // Delay slightly so if tabs.update is reloading the page, the dying page unloads rather than racing
         const launchedSessionId = newSession.sessionId;

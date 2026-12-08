@@ -99,6 +99,11 @@ body {
   animation: pulse 1.5s infinite;
 }
 
+.status-paused {
+  background-color: rgba(245, 158, 11, 0.2);
+  color: #f59e0b;
+}
+
 @keyframes pulse {
   0% { opacity: 0.6; }
   50% { opacity: 1; }
@@ -193,7 +198,7 @@ body {
 
 .control-actions {
   display: flex;
-  gap: 12px;
+  gap: 8px;
   margin-bottom: 12px;
 }
 
@@ -211,8 +216,13 @@ body {
 
 .btn-large {
   flex: 1;
-  padding: 10px 14px;
-  font-size: 14px;
+  padding: 10px 10px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+#btn-start.btn-large {
+  flex: 1.35;
 }
 
 .btn-small {
@@ -236,6 +246,24 @@ body {
 
 .btn-danger:hover:not(:disabled) {
   background-color: #b91c1c;
+}
+
+.btn-warning {
+  background-color: var(--accent-warning);
+  color: #0f172a;
+}
+
+.btn-warning:hover:not(:disabled) {
+  background-color: #d97706;
+}
+
+.btn-success {
+  background-color: var(--accent-success);
+  color: white;
+}
+
+.btn-success:hover:not(:disabled) {
+  background-color: #059669;
 }
 
 .btn-secondary {

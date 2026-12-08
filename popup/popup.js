@@ -12,6 +12,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // DOM Elements - Tab 1: Dashboard
   const btnStart = document.getElementById('btn-start');
+  const btnPause = document.getElementById('btn-pause');
   const btnStop = document.getElementById('btn-stop');
   const progressText = document.getElementById('progress-text');
   const progressBarFill = document.getElementById('progress-bar-fill');
@@ -281,10 +282,25 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 4. Session State & Metrics UI
   function updateSessionUI(session) {
     const isRunning = !!session?.isRunning;
+    const isPaused = isRunning && !!session?.isPaused;
     btnStart.disabled = isRunning;
     btnStop.disabled = !isRunning;
 
-    if (isRunning) {
+    if (btnPause) {
+      btnPause.disabled = !isRunning;
+      if (isPaused) {
+        btnPause.innerHTML = '<span>▶</span> Resume';
+        btnPause.className = 'btn btn-success btn-large';
+      } else {
+        btnPause.innerHTML = '<span>⏸</span> Pause';
+        btnPause.className = 'btn btn-warning btn-large';
+      }
+    }
+
+    if (isPaused) {
+      sessionBadge.textContent = 'Paused';
+      sessionBadge.className = 'status-badge status-paused';
+    } else if (isRunning) {
       sessionBadge.textContent = 'Running';
       sessionBadge.className = 'status-badge status-running';
     } else {
@@ -391,10 +407,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
+  btnPause?.addEventListener('click', () => {
+    const nextPaused = !(currentSession?.isRunning && currentSession?.isPaused);
+    btnPause.disabled = true;
+    const action = nextPaused ? 'PAUSE_AUTO_APPLY' : 'RESUME_AUTO_APPLY';
+    chrome.runtime.sendMessage({ action }, (response) => {
+      if (response?.success && response.session) {
+        currentSession = response.session;
+      } else if (currentSession?.isRunning) {
+        currentSession.isPaused = nextPaused;
+      }
+      updateSessionUI(currentSession);
+    });
+  });
+
   btnStop.addEventListener('click', () => {
     btnStop.disabled = true;
+    if (btnPause) btnPause.disabled = true;
     chrome.runtime.sendMessage({ action: 'STOP_AUTO_APPLY' }, () => {
-      updateSessionUI({ isRunning: false });
+      currentSession = { ...(currentSession || {}), isRunning: false, isPaused: false };
+      updateSessionUI(currentSession);
     });
   });
 
@@ -1273,9 +1305,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       metricSkipped.textContent = request.stats.skipped || 0;
     }
     if (request.action === 'SESSION_STARTED' && request.session) {
+      currentSession = request.session;
+      updateSessionUI(request.session);
+    }
+    if ((request.action === 'SESSION_PAUSED' || request.action === 'SESSION_RESUMED') && request.session) {
+      currentSession = request.session;
       updateSessionUI(request.session);
     }
     if (request.action === 'SESSION_STOPPED') {
+      currentSession = { ...(currentSession || {}), isRunning: false, isPaused: false };
       updateSessionUI({ isRunning: false });
     }
   });
