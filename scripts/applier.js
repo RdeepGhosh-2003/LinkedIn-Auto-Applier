@@ -583,7 +583,7 @@
       if (b.closest('#job-details, .jobs-description__content, .jobs-box__html-content')) return false;
       const t = `${b.textContent || ''} ${b.getAttribute('aria-label') || ''}`.replace(/\s+/g, ' ').toLowerCase().trim();
       return (t === 'apply' ||
-              t === 'apply now' ||
+              /^apply(?:\s+now)?(?:\s*↗)?$/i.test(t) ||
               t.startsWith('apply on ') ||
               t.startsWith('apply to ') ||
               t.includes('apply on company website') ||
@@ -1838,30 +1838,42 @@
       if (applyInfo.type === 'company_site' && !settings?.easyApplyOnly && settings?.dualStrategy !== false && settings?.verifyExternalJD !== false) {
         log(`🌐 Opening external Apply ↗ for "${jobTitle}" at "${company}" (handling cookies & checking JD)...`, 'info');
 
-        if (!applyInfo.hasExternalUrl && applyInfo.element) {
-          await new Promise(resolve => chrome.runtime.sendMessage({ action: 'ARM_EXTERNAL_TAB_WATCH' }, () => resolve()));
-          triggerClick(applyInfo.element);
-        }
+        let extRes = null;
+        while (!isHalted) {
+          await waitIfPaused(`Opening external link for "${jobTitle.slice(0, 28)}"...`);
+          if (isHalted) return 'halted';
 
-        const extRes = await new Promise((resolve) => {
-          chrome.runtime.sendMessage({
-            action: 'INSPECT_EXTERNAL_JOB',
-            payload: {
-              targetUrl: applyInfo.url,
-              rawHref: applyInfo.rawHref || '',
-              hasExternalUrl: Boolean(applyInfo.hasExternalUrl),
-              fallbackUrl: jobUrl,
-              jobTitle,
-              company
-            }
-          }, (resp) => {
-            if (chrome.runtime.lastError) {
-              resolve({ status: 'blocked', reason: chrome.runtime.lastError.message, finalUrl: applyInfo.url || jobUrl });
-            } else {
-              resolve(resp || { status: 'empty', reason: 'No response from external inspector', finalUrl: applyInfo.url || jobUrl });
-            }
+          if (!applyInfo.hasExternalUrl && applyInfo.element) {
+            await new Promise(resolve => chrome.runtime.sendMessage({ action: 'ARM_EXTERNAL_TAB_WATCH' }, () => resolve()));
+            triggerClick(applyInfo.element);
+          }
+
+          extRes = await new Promise((resolve) => {
+            chrome.runtime.sendMessage({
+              action: 'INSPECT_EXTERNAL_JOB',
+              payload: {
+                targetUrl: applyInfo.url,
+                rawHref: applyInfo.rawHref || '',
+                hasExternalUrl: Boolean(applyInfo.hasExternalUrl),
+                fallbackUrl: jobUrl,
+                jobTitle,
+                company
+              }
+            }, (resp) => {
+              if (chrome.runtime.lastError) {
+                resolve({ status: 'blocked', reason: chrome.runtime.lastError.message, finalUrl: applyInfo.url || jobUrl });
+              } else {
+                resolve(resp || { status: 'empty', reason: 'No response from external inspector', finalUrl: applyInfo.url || jobUrl });
+              }
+            });
           });
-        });
+
+          if (extRes?.status === 'paused_retry') {
+            await waitIfPaused(`Paused on external job "${jobTitle.slice(0, 28)}"...`);
+            continue;
+          }
+          break;
+        }
 
         if (isHalted || extRes?.status === 'halted') {
           return 'halted';
@@ -1898,10 +1910,9 @@
           return 'saved_external_blocked';
         }
 
-        // Strict JD verification strictly from external page text
-        const extTitle = (extRes.title && !/^careers?$|^jobs?$|^job details$/i.test(extRes.title)) ? extRes.title : jobTitle;
+        // Strict JD verification from external page text (keep LinkedIn jobTitle to avoid portal header false-positives)
         const extFilter = evaluateFilterCriteria({
-          jobTitle: extTitle,
+          jobTitle,
           company,
           location,
           salaryText: extRes.salaryText || '',

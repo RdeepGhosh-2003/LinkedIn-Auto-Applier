@@ -158,6 +158,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
+  function syncExternalRuleToggle() {
+    if (!ruleVerifyExternal) return;
+    const active = !!ruleDualStrategy?.checked && !ruleEasyApplyOnly?.checked;
+    ruleVerifyExternal.disabled = !active;
+  }
+
+  ruleDualStrategy?.addEventListener('change', syncExternalRuleToggle);
+  ruleEasyApplyOnly?.addEventListener('change', syncExternalRuleToggle);
+
   // Self-heal and reconcile any historical records so Scanned strictly equals Applied + Saved + Skipped
   async function reconcileAnalyticsHistory() {
     try {
@@ -226,6 +235,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     ruleDualStrategy.checked = s.dualStrategy !== false;
     if (ruleVerifyExternal) ruleVerifyExternal.checked = s.verifyExternalJD !== false;
     if (ruleEasyApplyOnly) ruleEasyApplyOnly.checked = !!s.easyApplyOnly;
+    syncExternalRuleToggle();
     if (ruleBlockedCompanies) ruleBlockedCompanies.value = s.blockedCompanies || '';
     ruleExp.value = s.userYearsExp !== undefined ? s.userYearsExp : 1;
     ruleSalary.value = s.minMonthlySalary !== undefined ? s.minMonthlySalary : 25000;

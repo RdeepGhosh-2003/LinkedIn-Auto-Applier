@@ -550,12 +550,14 @@ chrome.tabs.onCreated.addListener((tab) => {
   }
 });
 
-async function waitIfBgPaused() {
+async function waitIfBgPaused(maxPauseWaitMs = 12000) {
+  const start = Date.now();
   while (true) {
     const data = await chrome.storage.local.get(['autoApplySession']);
     const sess = data?.autoApplySession;
-    if (!sess || !sess.isRunning) return false;
-    if (!sess.isPaused) return true;
+    if (!sess || !sess.isRunning) return 'halted';
+    if (!sess.isPaused) return 'active';
+    if (Date.now() - start >= maxPauseWaitMs) return 'paused_retry';
     await sleepBg(400);
   }
 }
@@ -563,22 +565,23 @@ async function waitIfBgPaused() {
 async function waitForTabComplete(tabId, maxWaitMs = 12000) {
   const start = Date.now();
   while (Date.now() - start < maxWaitMs) {
-    const active = await waitIfBgPaused();
-    if (!active) return null;
+    const pauseState = await waitIfBgPaused();
+    if (pauseState !== 'active') return { interrupted: pauseState };
     try {
       const tab = await chrome.tabs.get(tabId);
-      if (tab && tab.status === 'complete') {
-        return tab;
+      if (tab && tab.status === 'complete' && tab.url && tab.url !== 'about:blank') {
+        return { tab };
       }
     } catch (_) {
-      return null;
+      return { interrupted: 'halted' };
     }
     await sleepBg(350);
   }
   try {
-    return await chrome.tabs.get(tabId);
+    const tab = await chrome.tabs.get(tabId);
+    return tab ? { tab } : { interrupted: 'halted' };
   } catch (_) {
-    return null;
+    return { interrupted: 'halted' };
   }
 }
 
@@ -716,8 +719,9 @@ async function handleInspectExternalJob(payload = {}, senderTab = null) {
       return { status: 'blocked', reason: 'Could not open external job tab', finalUrl: payload.targetUrl || '' };
     }
 
-    let tabInfo = await waitForTabComplete(extTabId, 13000);
-    if (!tabInfo) return { status: 'halted' };
+    let loadRes = await waitForTabComplete(extTabId, 13000);
+    if (loadRes.interrupted) return { status: loadRes.interrupted };
+    let tabInfo = loadRes.tab;
 
     // Handle LinkedIn /safety/go/ interstitial redirect if present
     if ((tabInfo.url || '').includes('linkedin.com/safety/go')) {
@@ -725,12 +729,13 @@ async function handleInspectExternalJob(payload = {}, senderTab = null) {
       const redir = safetyResults.find(r => r.result?.isSafetyPage && r.result?.redirectUrl)?.result?.redirectUrl;
       if (redir) {
         await chrome.tabs.update(extTabId, { url: redir });
-        tabInfo = await waitForTabComplete(extTabId, 12000);
+        loadRes = await waitForTabComplete(extTabId, 12000);
       } else {
         await sleepBg(1500);
-        tabInfo = await waitForTabComplete(extTabId, 10000);
+        loadRes = await waitForTabComplete(extTabId, 10000);
       }
-      if (!tabInfo) return { status: 'halted' };
+      if (loadRes.interrupted) return { status: loadRes.interrupted };
+      tabInfo = loadRes.tab;
     }
 
     const currentUrl = (tabInfo.url || '').toLowerCase();
@@ -740,7 +745,8 @@ async function handleInspectExternalJob(payload = {}, senderTab = null) {
 
     // Settle delay for JS/SPA portals (Workday, Greenhouse, Lever, iCIMS, etc.)
     await sleepBg(1300);
-    if (!(await waitIfBgPaused())) return { status: 'halted' };
+    let pState = await waitIfBgPaused();
+    if (pState !== 'active') return { status: pState };
 
     // Pass 1 & Pass 2 Cookie Consent / Overlay Dismissal
     let cookieClickedTotal = 0;
@@ -755,7 +761,8 @@ async function handleInspectExternalJob(payload = {}, senderTab = null) {
       if (c2Clicks > 0) await sleepBg(600);
     }
 
-    if (!(await waitIfBgPaused())) return { status: 'halted' };
+    pState = await waitIfBgPaused();
+    if (pState !== 'active') return { status: pState };
 
     // Early gate check (never bypass CAPTCHA/Cloudflare/login walls)
     const preSnapEntries = await runExternalInspectorMethod(extTabId, 'extractExternalJobSnapshot');
@@ -773,7 +780,8 @@ async function handleInspectExternalJob(payload = {}, senderTab = null) {
     // Poll up to 3 attempts if SPA JD is still hydrating
     let finalResult = preMerged;
     for (let poll = 0; poll < 3; poll++) {
-      if (!(await waitIfBgPaused())) return { status: 'halted' };
+      pState = await waitIfBgPaused();
+      if (pState !== 'active') return { status: pState };
       try { tabInfo = await chrome.tabs.get(extTabId); } catch (_) { break; }
       const snapEntries = await runExternalInspectorMethod(extTabId, 'extractExternalJobSnapshot');
       finalResult = pickBestExternalSnapshot(snapEntries, tabInfo?.url || '');

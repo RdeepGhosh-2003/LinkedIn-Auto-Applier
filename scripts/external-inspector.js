@@ -95,6 +95,7 @@
     '#truste-consent-button',
     '.truste-button1',
     '[data-cookiefirst-action="accept"]',
+    '[data-automation-id="legalNoticeAcceptButton"]',
     '[data-testid="uc-accept-all-button"]',
     '[data-testid="cookie-policy-dialog-accept-button"]',
     'button[data-testid*="accept-all" i]',
@@ -102,7 +103,7 @@
     'button[id*="allow" i][id*="cookie" i]'
   ];
 
-  const CONSENT_BUTTON_RE = /^(?:accept(?:\s+all)?(?:\s+cookies?)?|allow(?:\s+all)?(?:\s+cookies?)?|allow\s+all|i\s+accept|i\s+agree|agree(?:\s+to\s+all)?|agree\s*&?\s*proceed|accept\s*&\s*continue|accept\s+and\s+continue|accept\s+and\s+close|continue\s+without\s+accepting|got\s+it|ok,?\s*got\s+it|yes,?\s*i\s+agree|understand)$/i;
+  const CONSENT_BUTTON_RE = /^(?:accept(?:\s+all)?(?:\s+cookies?)?|allow(?:\s+all)?(?:\s+cookies?)?|allow\s+all|i\s+accept|i\s+agree|agree(?:\s+to\s+all)?|agree\s*&?\s*proceed|accept\s*&\s*continue|accept\s+and\s+continue|accept\s+and\s+close|continue\s+without\s+accepting|got\s+it|ok,?\s*got\s+it|ok|yes,?\s*i\s+agree|understand)$/i;
   const FORBIDDEN_BUTTON_RE = /\b(?:reject|decline|manage|settings|customize|customise|preferences|necessary only|sign in|log in|login|register|create account|apply|submit|save job|verify|human|captcha|delete|remove)\b/i;
 
   const COOKIE_CONTAINER_SELECTOR = [
@@ -111,6 +112,8 @@
     '#didomi-host',
     '#usercentrics-root',
     '#truste-consent-track',
+    '[data-automation-id*="cookie" i]',
+    '[data-automation-id*="consent" i]',
     '[role="dialog"]',
     '[role="alertdialog"]',
     '[aria-modal="true"]',
@@ -420,7 +423,7 @@
       ? (headingEl.innerText || headingEl.textContent || '').replace(/\s+/g, ' ').trim()
       : (document.title || '').replace(/\s+/g, ' ').trim();
 
-    const salaryMatch = bestDesc.match(/(?:₹|inr|\$|salary|ctc|compensation|stipend|pay\s*range)[^\n]{0,90}/i);
+    const salaryMatch = bestDesc.match(/(?:(?:₹|rs\.?|inr)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|l|lpa|lac|lakh|lakhs))?|\d+(?:\.\d+)?\s*(?:lpa|lakhs?|lac)\b|\b(?:salary|ctc|stipend|compensation|pay\s*range)\s*[:\-]\s*(?:₹|rs\.?|inr|\$)?\s*\d[\d,.\sklpa/-]{1,40})/i);
     const salaryText = salaryMatch ? salaryMatch[0].trim() : '';
 
     return {
