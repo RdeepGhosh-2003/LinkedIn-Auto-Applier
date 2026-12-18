@@ -409,11 +409,10 @@
     // 2. Explicit patterns for required experience
     const expPatterns = [
       /(?:experience|exp)\s*(?:required|needed|mandatory)?\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:to|-|\+)?\s*(\d+(?:\.\d+)?)?\s*(?:years?|yrs?)/i,
-      /(\d+(?:\.\d+)?)\s*(?:to|-)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|work\s+|professional\s+)?experience/i,
-      /(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|work\s+|professional\s+)?experience/i,
-      /(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|work\s+|professional\s+)?experience/i,
-      /minimum\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s+(?:of\s+)?experience)?/i,
-      /at least\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s+(?:of\s+)?experience)?/i
+      /(\d+(?:\.\d+)?)\s*(?:to|-)\s*(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:[a-z0-9\-/]+\s+){0,4}(?:experience|exp)\b/i,
+      /(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)\s+(?:of\s+)?(?:[a-z0-9\-/]+\s+){0,4}(?:experience|exp)\b/i,
+      /(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?(?:[a-z0-9\-/]+\s+){0,4}(?:experience|exp)\b/i,
+      /(?:minimum|at\s+least)\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:[a-z0-9\-/]+\s+){0,4}(?:experience|exp))?/i
     ];
 
     for (const pat of expPatterns) {
@@ -596,7 +595,8 @@
     if (extApply) {
       let resolvedUrl = window.location.href;
       const rawHref = extApply.getAttribute('href');
-      if (rawHref && rawHref !== '#') {
+      const hasExternalUrl = Boolean(rawHref && rawHref !== '#');
+      if (hasExternalUrl) {
         resolvedUrl = extApply.href || rawHref;
         try {
           const parsed = new URL(resolvedUrl, window.location.origin);
@@ -610,7 +610,7 @@
           resolvedUrl = `https://www.linkedin.com/jobs/view/${jid}/`;
         }
       }
-      return { type: 'company_site', element: extApply, url: resolvedUrl };
+      return { type: 'company_site', element: extApply, url: resolvedUrl, hasExternalUrl, rawHref: rawHref || '' };
     }
 
     // 4. Already applied fallback text check inside top card
@@ -1584,6 +1584,178 @@
     } catch (_) {}
   }
 
+  function evaluateFilterCriteria(jobData, settings = {}, profile = {}, options = {}) {
+    const {
+      jobTitle = '',
+      company = '',
+      location = '',
+      salaryText = '',
+      descText = '',
+      badgeText = ''
+    } = jobData;
+    const stage = options.stage || 'all';
+    const isExternal = stage === 'external';
+    const srcLabel = isExternal ? ' (from external company page)' : '';
+    const fullText = `${jobTitle}\n${badgeText}\n${descText}`;
+    const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    const fail = (returnCode, reasonKey, message, logType = 'info') => {
+      log(message, logType);
+      chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: reasonKey } }).catch(() => {});
+      return { passed: false, returnCode, reason: reasonKey, reqExp: null };
+    };
+
+    if (stage === 'all' || stage === 'pre_external') {
+      // 0. Blocked Companies / Agency Blacklist Check
+      const blockedCompaniesStr = settings?.blockedCompanies || '';
+      if (blockedCompaniesStr) {
+        const blockedTokens = blockedCompaniesStr.toLowerCase().split(/[,|]/).map(t => t.trim()).filter(t => t.length > 1);
+        const compLower = (company || '').toLowerCase();
+        const matchedBlocked = blockedTokens.find(token => compLower.includes(token));
+        if (matchedBlocked) {
+          return fail('skipped_company', 'company', `⏭️ Skipped: "${jobTitle}" at "${company}" matches blocked company filter ("${matchedBlocked}").`);
+        }
+      }
+
+      // 0.1 AI Gig, Micro-Task & Annotation Spam Shield
+      if (settings?.blockAiSpam !== false) {
+        const titleLower = (jobTitle || '').toLowerCase();
+        const companyLower = (company || '').toLowerCase();
+        const hourlyDollarRegex = /\$\s*\d+(?:\.\d+)?\s*(?:\/|\s*per\s*)h(?:ou)?r/i;
+        const hasHourlyDollar = hourlyDollarRegex.test(jobTitle) || hourlyDollarRegex.test(salaryText);
+
+        const spamCompanies = [
+          'crossing hurdles', 'outlier', 'remotasks', 'dataannotation', 'alignerr',
+          'mindrift', 'oneforma', 'invisible technologies', 'appen', 'telus international',
+          'welocalize', 'clickworker', 'toloka'
+        ];
+        const matchedSpamCompany = spamCompanies.find(sc => companyLower.includes(sc));
+
+        const gigTitleKeywords = [
+          'annotator', 'annotation', 'data annotator', 'data reviewer', 'ai reviewer',
+          'ai data reviewer', 'content reviewer', 'data labeler', 'data labeling',
+          'labeler', 'labeling', 'ai trainer', 'model trainer', 'data trainer',
+          'rlhf', 'prompt evaluator', 'ai evaluator', 'transcriptionist', 'transcription',
+          'data entry', 'form filling', 'crowdworker', 'micro task', 'microtask'
+        ];
+        const matchedGigKeyword = gigTitleKeywords.find(kw => new RegExp(`\\b${escapeRegex(kw)}\\b`, 'i').test(titleLower));
+
+        if (hasHourlyDollar || matchedSpamCompany || matchedGigKeyword) {
+          const flagReason = hasHourlyDollar ? 'Hourly dollar rate ($/hr) detected' :
+                             matchedSpamCompany ? `Spam agency "${company}"` :
+                             `AI labeling/gig keyword "${matchedGigKeyword}" in title`;
+          return fail('skipped_ai_spam', 'ai_spam', `🛡️ Skipped AI Gig Spam: "${jobTitle}" at "${company}" (${flagReason}).`, 'warning');
+        }
+      }
+
+      // 0.2 Strict Job Title Relevance Filter
+      if (settings?.matchTitleRelevance !== false) {
+        const targetQueryRaw = (settings?.targetJobQuery || profile?.work?.targetRole?.jobTitle || 'Data Analyst').toLowerCase().trim();
+        const targetQueries = targetQueryRaw.split(/[,;]/).map(q => q.trim()).filter(Boolean);
+        const titleLower = (jobTitle || '').toLowerCase();
+
+        const matchesAnyTarget = targetQueries.some(tQuery => {
+          if (tQuery.includes('analyst') || tQuery.includes('analytics')) {
+            return /\b(analyst|analytics|analysis|bi\b|business intelligence|reporting|insights|mis\b|data)\b/i.test(titleLower);
+          }
+          if (tQuery.includes('developer') || tQuery.includes('engineer')) {
+            return /\b(developer|engineer|software|sde|swe|programmer)\b/i.test(titleLower);
+          }
+          const filler = ['and', 'the', 'for', 'with', 'remote', 'in', 'at', 'jobs', 'job'];
+          const targetTokens = tQuery.split(/\s+/).map(t => t.replace(/[^a-z0-9]/g, '')).filter(t => t.length > 2 && !filler.includes(t));
+          return targetTokens.length === 0 || targetTokens.some(tok => titleLower.includes(tok));
+        });
+
+        if (!matchesAnyTarget) {
+          return fail('skipped_title_relevance', 'title_relevance', `🎯 Skipped: "${jobTitle}" does not match target role "${targetQueryRaw}" (Title Relevance Filter).`);
+        }
+      }
+
+      // 0.4 Strict Location Filter (Target City + Remote Only, Countrywide India Matching)
+      if (settings?.strictLocation !== false) {
+        const locLower = (location || '').toLowerCase();
+        const rawTarget = (settings?.targetLocation || '').toLowerCase().trim();
+        const isRemote = locLower.includes('remote') || fullText.toLowerCase().includes('remote') || fullText.toLowerCase().includes('work from home');
+
+        const targetTokens = rawTarget.split(/[,|]/).map(t => t.trim()).filter(t => t.length > 1);
+        const isNationwideIndia = targetTokens.length === 0 ||
+                                  targetTokens.includes('india') ||
+                                  rawTarget === 'india' ||
+                                  rawTarget === 'all india' ||
+                                  rawTarget === 'any' ||
+                                  rawTarget === '';
+
+        let isCityMatch = isNationwideIndia;
+        if (!isCityMatch) {
+          isCityMatch = targetTokens.some(t => {
+            if (t === 'bangalore' || t === 'bengaluru') {
+              return locLower.includes('bangalore') || locLower.includes('bengaluru') || fullText.toLowerCase().includes('bengaluru');
+            }
+            if (t === 'delhi' || t === 'ncr' || t === 'gurgaon' || t === 'gurugram' || t === 'noida') {
+              return locLower.includes('delhi') || locLower.includes('ncr') || locLower.includes('gurgaon') || locLower.includes('gurugram') || locLower.includes('noida');
+            }
+            if (t === 'hyderabad') return locLower.includes('hyderabad');
+            if (t === 'mumbai' || t === 'pune') return locLower.includes(t);
+            return locLower.includes(t);
+          });
+        }
+
+        if (!isRemote && !isCityMatch) {
+          return fail('skipped_location', 'location', `⏭️ Skipped: "${jobTitle}" at "${location}" is outside target location and not Remote.`);
+        }
+      }
+    }
+
+    let reqExp = null;
+    if (stage === 'all' || stage === 'post_linkedin' || stage === 'external') {
+      // 0.3 Blacklist / Negative Keywords
+      const blacklistStr = settings?.blacklistKeywords || 'intern, unpaid, bpo, telecaller, faculty, teaching, night shift, annotator, annotation, reviewer, labeler, labeling, ai trainer, rlhf, evaluator, transcription, data entry, crossing hurdles, outlier, remotasks, alignerr';
+      const blacklistTokens = blacklistStr.toLowerCase().split(/[,|]/).map(t => t.trim()).filter(t => t.length > 1);
+
+      const matchedBlacklist = blacklistTokens.find(token => {
+        if (!token) return false;
+        const regex = new RegExp(`\\b${escapeRegex(token)}\\b`, 'i');
+        return regex.test(fullText);
+      });
+
+      if (matchedBlacklist) {
+        return fail('skipped_blacklist', 'blacklist', `⏭️ Skipped: "${jobTitle}" matches blacklist keyword "${matchedBlacklist}"${srcLabel}.`);
+      }
+
+      // 1. Salary Check
+      const minSalaryFloor = settings?.minMonthlySalary !== undefined ? settings.minMonthlySalary : 25000;
+      const sal = parseMonthlySalary(salaryText);
+      if (sal && sal.maxMonthly < minSalaryFloor) {
+        return fail('skipped_salary', 'salary', `⏭️ Skipped: "${jobTitle}" salary (₹${sal.maxMonthly.toLocaleString()}/mo) below ₹${minSalaryFloor.toLocaleString()} floor${srcLabel}.`);
+      }
+
+      // 2. Seniority Tag Check (LinkedIn official badge & Title level)
+      const lowerBadge = badgeText.toLowerCase();
+      const isSeniorBadge = lowerBadge.includes('mid-senior') || lowerBadge.includes('director') || lowerBadge.includes('executive');
+      const isSeniorTitle = /\b(director|head of|vp|vice president)\b/i.test(jobTitle);
+      if (isSeniorBadge || isSeniorTitle) {
+        if (!/\b(junior|jr\.|trainee|associate)\b/i.test(jobTitle)) {
+          const reasonDetail = isSeniorTitle ? 'Executive / VP title' : badgeText;
+          return fail('skipped_senior_badge', 'senior', `⏭️ Skipped: "${jobTitle}" has senior level (${reasonDetail})${srcLabel}.`);
+        }
+      }
+
+      // 3. Experience Requirement Check (Hybrid: Badge + Regex)
+      const userExp = settings?.userYearsExp !== undefined ? settings.userYearsExp : 1;
+      reqExp = parseExperienceRequirement(jobTitle, descText, badgeText);
+
+      if (reqExp !== null && reqExp > userExp) {
+        return fail('skipped_experience', 'experience', `⏭️ Skipped: "${jobTitle}" requires ${reqExp}+ years experience (Profile: ${userExp} yr)${srcLabel}.`);
+      }
+
+      if (reqExp === null && settings?.unlistedExpAction === 'skip') {
+        return fail('skipped_unlisted_exp', 'experience', `⏭️ Skipped: "${jobTitle}" has no experience listed (Policy: Skip)${srcLabel}.`);
+      }
+    }
+
+    return { passed: true, reqExp };
+  }
+
   async function processJobCard(card, profile, settings) {
     if (isHalted) return 'halted';
 
@@ -1609,280 +1781,143 @@
     const originalOutline = card.style.outline;
     card.style.outline = '2px solid #0a66c2';
 
-    // Snapshot previous details pane state BEFORE clicking card so we don't inspect stale details!
-    const prevPane = getDetailsPane();
-    const prevPaneTitle = extractPaneHeadingText(prevPane);
-    const prevUrlJobId = new URLSearchParams(window.location.search).get('currentJobId');
-    const expectedTitle = extractCardTitleHint(card);
+    try {
+      // Snapshot previous details pane state BEFORE clicking card so we don't inspect stale details!
+      const prevPane = getDetailsPane();
+      const prevPaneTitle = extractPaneHeadingText(prevPane);
+      const prevUrlJobId = new URLSearchParams(window.location.search).get('currentJobId');
+      const expectedTitle = extractCardTitleHint(card);
 
-    // Click card to load right-side details cleanly
-    selectJobCard(card);
+      // Click card to load right-side details cleanly
+      selectJobCard(card);
 
-    // Wait for details pane to actually switch & render
-    const { detailsPane, desc } = await waitForJobDetails(card, jobId, prevUrlJobId, prevPaneTitle, expectedTitle, 4500);
-    const scope = detailsPane || getDetailsPane();
+      // Wait for details pane to actually switch & render
+      const { detailsPane, desc } = await waitForJobDetails(card, jobId, prevUrlJobId, prevPaneTitle, expectedTitle, 4500);
+      const scope = detailsPane || getDetailsPane();
 
-    const { jobTitle, company, location } = extractJobMetadata(scope, card);
-    const badgesEl = scope ? scope.querySelector('.job-details-jobs-unified-top-card__job-insight, .jobs-unified-top-card__job-insight') : null;
+      const { jobTitle, company, location } = extractJobMetadata(scope, card);
+      const badgesEl = scope ? scope.querySelector('.job-details-jobs-unified-top-card__job-insight, .jobs-unified-top-card__job-insight') : null;
 
-    const badgeText = badgesEl ? badgesEl.textContent.trim() : '';
-    let descText = desc ? (desc.innerText || desc.textContent || '') : '';
-    if (descText.trim().length < 100 && scope) {
-      const fullPaneText = (scope.innerText || scope.textContent || '').trim();
-      if (fullPaneText.length > descText.trim().length) descText = fullPaneText.slice(0, 6000);
-    }
-    const salaryText = extractSalaryTextFromScope(scope, descText);
-    const fullText = `${jobTitle}\n${badgeText}\n${descText}`;
-    const jobUrl = /^\d{6,14}$/.test(String(jobId)) ? `https://www.linkedin.com/jobs/view/${jobId}/` : window.location.href;
-
-    log(`🔍 Inspecting: "${jobTitle}" at "${company}" (${location})`, 'info');
-
-    // Safety: skip if extracted title is a non-job banner (should normally be caught by getRenderedJobCards)
-    const bannerTitles = ['are these results helpful', 'see jobs where', 'try premium', 'activate premium', 'get job alerts', 'how ai search works', 'how promoted jobs'];
-    if (!jobTitle || bannerTitles.some(b => jobTitle.toLowerCase().includes(b))) {
-      log(`⏭️ Skipped: Detected non-job banner element as card ("${jobTitle}"). Ignoring.`, 'info');
-      card.style.outline = originalOutline;
-      return 'skipped_banner';
-    }
-
-    function escapeRegex(str) {
-      return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    }
-
-    // 0. Blocked Companies / Agency Blacklist Check
-    const blockedCompaniesStr = settings?.blockedCompanies || '';
-    if (blockedCompaniesStr) {
-      const blockedTokens = blockedCompaniesStr.toLowerCase().split(/[,|]/).map(t => t.trim()).filter(t => t.length > 1);
-      const compLower = (company || '').toLowerCase();
-      const matchedBlocked = blockedTokens.find(token => compLower.includes(token));
-      if (matchedBlocked) {
-        log(`⏭️ Skipped: "${jobTitle}" at "${company}" matches blocked company filter ("${matchedBlocked}").`, 'info');
-        chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'company' } }).catch(() => {});
-        card.style.outline = originalOutline;
-        return 'skipped_company';
+      const badgeText = badgesEl ? badgesEl.textContent.trim() : '';
+      let descText = desc ? (desc.innerText || desc.textContent || '') : '';
+      if (descText.trim().length < 100 && scope) {
+        const fullPaneText = (scope.innerText || scope.textContent || '').trim();
+        if (fullPaneText.length > descText.trim().length) descText = fullPaneText.slice(0, 6000);
       }
-    }
+      const salaryText = extractSalaryTextFromScope(scope, descText);
+      const jobUrl = /^\d{6,14}$/.test(String(jobId)) ? `https://www.linkedin.com/jobs/view/${jobId}/` : window.location.href;
 
-    // 0.1 AI Gig, Micro-Task & Annotation Spam Shield
-    if (settings?.blockAiSpam !== false) {
-      const titleLower = (jobTitle || '').toLowerCase();
-      const companyLower = (company || '').toLowerCase();
+      log(`🔍 Inspecting: "${jobTitle}" at "${company}" (${location})`, 'info');
 
-      // 0a. Hourly dollar rate in title or compensation (e.g. "$40/hr Remote", "$10/hr Remote", "$25 / hr")
-      const hourlyDollarRegex = /\$\s*\d+(?:\.\d+)?\s*(?:\/|\s*per\s*)h(?:ou)?r/i;
-      const hasHourlyDollar = hourlyDollarRegex.test(jobTitle) || hourlyDollarRegex.test(salaryText);
-
-      // 0b. Known AI crowdsourcing / gig spam companies
-      const spamCompanies = [
-        'crossing hurdles', 'outlier', 'remotasks', 'dataannotation', 'alignerr',
-        'mindrift', 'oneforma', 'invisible technologies', 'appen', 'telus international',
-        'welocalize', 'clickworker', 'toloka'
-      ];
-      const matchedSpamCompany = spamCompanies.find(sc => companyLower.includes(sc));
-
-      // 0c. AI labeling / gig reviewer / annotation role keywords in title
-      const gigTitleKeywords = [
-        'annotator', 'annotation', 'data annotator', 'data reviewer', 'ai reviewer',
-        'ai data reviewer', 'content reviewer', 'data labeler', 'data labeling',
-        'labeler', 'labeling', 'ai trainer', 'model trainer', 'data trainer',
-        'rlhf', 'prompt evaluator', 'ai evaluator', 'transcriptionist', 'transcription',
-        'data entry', 'form filling', 'crowdworker', 'micro task', 'microtask'
-      ];
-      const matchedGigKeyword = gigTitleKeywords.find(kw => {
-        const regex = new RegExp(`\\b${escapeRegex(kw)}\\b`, 'i');
-        return regex.test(titleLower);
-      });
-
-      if (hasHourlyDollar || matchedSpamCompany || matchedGigKeyword) {
-        const flagReason = hasHourlyDollar ? 'Hourly dollar rate ($/hr) detected' :
-                           matchedSpamCompany ? `Spam agency "${company}"` :
-                           `AI labeling/gig keyword "${matchedGigKeyword}" in title`;
-        log(`🛡️ Skipped AI Gig Spam: "${jobTitle}" at "${company}" (${flagReason}).`, 'warning');
-        chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'ai_spam' } }).catch(() => {});
-        card.style.outline = originalOutline;
-        return 'skipped_ai_spam';
+      // Safety: skip if extracted title is a non-job banner
+      const bannerTitles = ['are these results helpful', 'see jobs where', 'try premium', 'activate premium', 'get job alerts', 'how ai search works', 'how promoted jobs'];
+      if (!jobTitle || bannerTitles.some(b => jobTitle.toLowerCase().includes(b))) {
+        log(`⏭️ Skipped: Detected non-job banner element as card ("${jobTitle}"). Ignoring.`, 'info');
+        return 'skipped_banner';
       }
-    }
 
-    // 0.2 Strict Job Title Relevance Filter
-    if (settings?.matchTitleRelevance !== false) {
-      const targetQueryRaw = (settings?.targetJobQuery || profile?.work?.targetRole?.jobTitle || 'Data Analyst').toLowerCase().trim();
-      const targetQueries = targetQueryRaw.split(/[,;]/).map(q => q.trim()).filter(Boolean);
-      const titleLower = (jobTitle || '').toLowerCase();
+      // Stage 1 pre-screen: Blocked companies, AI spam, Title relevance, Strict location
+      const preRes = evaluateFilterCriteria({ jobTitle, company, location, salaryText, descText, badgeText }, settings, profile, { stage: 'pre_external' });
+      if (!preRes.passed) {
+        return preRes.returnCode;
+      }
 
-      const matchesAnyTarget = targetQueries.some(tQuery => {
-        if (tQuery.includes('analyst') || tQuery.includes('analytics')) {
-          return /\b(analyst|analytics|analysis|bi\b|business intelligence|reporting|insights|mis\b|data)\b/i.test(titleLower);
+      // Inspect apply button early so External Apply ↗ links can be opened & verified strictly on the company website
+      const applyInfo = inspectApplyButton(scope, card);
+
+      if (applyInfo.type === 'already_applied') {
+        log(`⏭️ Skipped: "${jobTitle}" is already applied on LinkedIn.`, 'info');
+        chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'already_applied' } }).catch(() => {});
+        return 'skipped_already_applied';
+      }
+
+      await waitIfPaused(`Inspecting "${jobTitle.slice(0, 32)}"...`);
+      if (isHalted) return 'halted';
+
+      // Subcase B1: External "Apply ↗" with External JD Verification (open Apply, handle cookies, read & match external JD BEFORE saving)
+      if (applyInfo.type === 'company_site' && !settings?.easyApplyOnly && settings?.dualStrategy !== false && settings?.verifyExternalJD !== false) {
+        log(`🌐 Opening external Apply ↗ for "${jobTitle}" at "${company}" (handling cookies & checking JD)...`, 'info');
+
+        if (!applyInfo.hasExternalUrl && applyInfo.element) {
+          await new Promise(resolve => chrome.runtime.sendMessage({ action: 'ARM_EXTERNAL_TAB_WATCH' }, () => resolve()));
+          triggerClick(applyInfo.element);
         }
-        if (tQuery.includes('developer') || tQuery.includes('engineer')) {
-          return /\b(developer|engineer|software|sde|swe|programmer)\b/i.test(titleLower);
-        }
-        const filler = ['and', 'the', 'for', 'with', 'remote', 'in', 'at', 'jobs', 'job'];
-        const targetTokens = tQuery.split(/\s+/).map(t => t.replace(/[^a-z0-9]/g, '')).filter(t => t.length > 2 && !filler.includes(t));
-        return targetTokens.length === 0 || targetTokens.some(tok => titleLower.includes(tok));
-      });
 
-      if (!matchesAnyTarget) {
-        log(`🎯 Skipped: "${jobTitle}" does not match target role "${targetQueryRaw}" (Title Relevance Filter).`, 'info');
-        chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'title_relevance' } }).catch(() => {});
-        card.style.outline = originalOutline;
-        return 'skipped_title_relevance';
-      }
-    }
-
-    // 0.3 Blacklist / Negative Keywords
-    const blacklistStr = settings?.blacklistKeywords || 'intern, unpaid, bpo, telecaller, faculty, teaching, night shift, annotator, annotation, reviewer, labeler, labeling, ai trainer, rlhf, evaluator, transcription, data entry, crossing hurdles, outlier, remotasks, alignerr';
-    const blacklistTokens = blacklistStr.toLowerCase().split(/[,|]/).map(t => t.trim()).filter(t => t.length > 1);
-
-    const matchedBlacklist = blacklistTokens.find(token => {
-      if (!token) return false;
-      const regex = new RegExp(`\\b${escapeRegex(token)}\\b`, 'i');
-      return regex.test(fullText);
-    });
-
-    if (matchedBlacklist) {
-      log(`⏭️ Skipped: "${jobTitle}" matches blacklist keyword "${matchedBlacklist}".`, 'info');
-      chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'blacklist' } }).catch(() => {});
-      card.style.outline = originalOutline;
-      return 'skipped_blacklist';
-    }
-
-    // 0.4 Strict Location Filter (Target City + Remote Only, Countrywide India Matching)
-    if (settings?.strictLocation !== false) {
-      const locLower = (location || '').toLowerCase();
-      const rawTarget = (settings?.targetLocation || '').toLowerCase().trim();
-      const isRemote = locLower.includes('remote') || fullText.toLowerCase().includes('remote') || fullText.toLowerCase().includes('work from home');
-
-      const targetTokens = rawTarget.split(/[,|]/).map(t => t.trim()).filter(t => t.length > 1);
-      const isNationwideIndia = targetTokens.length === 0 ||
-                                targetTokens.includes('india') ||
-                                rawTarget === 'india' ||
-                                rawTarget === 'all india' ||
-                                rawTarget === 'any' ||
-                                rawTarget === '';
-
-      let isCityMatch = isNationwideIndia;
-      if (!isCityMatch) {
-        isCityMatch = targetTokens.some(t => {
-          if (t === 'bangalore' || t === 'bengaluru') {
-            return locLower.includes('bangalore') || locLower.includes('bengaluru') || fullText.toLowerCase().includes('bengaluru');
-          }
-          if (t === 'delhi' || t === 'ncr' || t === 'gurgaon' || t === 'gurugram' || t === 'noida') {
-            return locLower.includes('delhi') || locLower.includes('ncr') || locLower.includes('gurgaon') || locLower.includes('gurugram') || locLower.includes('noida');
-          }
-          if (t === 'hyderabad') {
-            return locLower.includes('hyderabad');
-          }
-          if (t === 'mumbai' || t === 'pune') {
-            return locLower.includes(t);
-          }
-          return locLower.includes(t);
+        const extRes = await new Promise((resolve) => {
+          chrome.runtime.sendMessage({
+            action: 'INSPECT_EXTERNAL_JOB',
+            payload: {
+              targetUrl: applyInfo.url,
+              rawHref: applyInfo.rawHref || '',
+              hasExternalUrl: Boolean(applyInfo.hasExternalUrl),
+              fallbackUrl: jobUrl,
+              jobTitle,
+              company
+            }
+          }, (resp) => {
+            if (chrome.runtime.lastError) {
+              resolve({ status: 'blocked', reason: chrome.runtime.lastError.message, finalUrl: applyInfo.url || jobUrl });
+            } else {
+              resolve(resp || { status: 'empty', reason: 'No response from external inspector', finalUrl: applyInfo.url || jobUrl });
+            }
+          });
         });
-      }
 
-      if (!isRemote && !isCityMatch) {
-        log(`⏭️ Skipped: "${jobTitle}" at "${location}" is outside target location and not Remote.`, 'info');
-        chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'location' } }).catch(() => {});
-        card.style.outline = originalOutline;
-        return 'skipped_location';
-      }
-    }
-
-    // 1. Salary Check
-    const minSalaryFloor = settings?.minMonthlySalary !== undefined ? settings.minMonthlySalary : 25000;
-    const sal = parseMonthlySalary(salaryText);
-    if (sal && sal.maxMonthly < minSalaryFloor) {
-      log(`⏭️ Skipped: "${jobTitle}" salary (₹${sal.maxMonthly.toLocaleString()}/mo) below ₹${minSalaryFloor.toLocaleString()} floor.`, 'info');
-      chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'salary' } }).catch(() => {});
-      card.style.outline = originalOutline;
-      return 'skipped_salary';
-    }
-
-    // 2. Seniority Tag Check (LinkedIn official badge & Title level)
-    const lowerBadge = badgeText.toLowerCase();
-    const isSeniorBadge = lowerBadge.includes('mid-senior') || lowerBadge.includes('director') || lowerBadge.includes('executive');
-    const isSeniorTitle = /\b(director|head of|vp|vice president)\b/i.test(jobTitle);
-    if (isSeniorBadge || isSeniorTitle) {
-      if (!/\b(junior|jr\.|trainee|associate)\b/i.test(jobTitle)) {
-        const reasonDetail = isSeniorTitle ? 'Executive / VP title' : badgeText;
-        log(`⏭️ Skipped: "${jobTitle}" has senior LinkedIn level (${reasonDetail}).`, 'info');
-        chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'senior' } }).catch(() => {});
-        card.style.outline = originalOutline;
-        return 'skipped_senior_badge';
-      }
-    }
-
-    // 3. Experience Requirement Check (Hybrid: Badge + Regex)
-    const userExp = settings?.userYearsExp !== undefined ? settings.userYearsExp : 1;
-    const reqExp = parseExperienceRequirement(jobTitle, descText, badgeText);
-
-    if (reqExp !== null && reqExp > userExp) {
-      log(`⏭️ Skipped: "${jobTitle}" requires ${reqExp}+ years experience (Profile: ${userExp} yr).`, 'info');
-      chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'experience' } }).catch(() => {});
-      card.style.outline = originalOutline;
-      return 'skipped_experience';
-    }
-
-    if (reqExp === null && settings?.unlistedExpAction === 'skip') {
-      log(`⏭️ Skipped: "${jobTitle}" has no experience listed (Policy: Skip).`, 'info');
-      chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'experience' } }).catch(() => {});
-      card.style.outline = originalOutline;
-      return 'skipped_unlisted_exp';
-    }
-
-    // 4. Criteria matches! Inspect apply button
-    log(`🎯 Criteria matched for "${jobTitle}"! Checking apply type...`, 'success');
-    const applyInfo = inspectApplyButton(scope, card);
-
-    if (applyInfo.type === 'already_applied') {
-      log(`⏭️ Skipped: "${jobTitle}" is already applied on LinkedIn.`, 'info');
-      chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'already_applied' } }).catch(() => {});
-      card.style.outline = originalOutline;
-      return 'skipped_already_applied';
-    }
-
-    await waitIfPaused(`Inspecting "${jobTitle.slice(0, 32)}"...`);
-    if (isHalted) {
-      card.style.outline = originalOutline;
-      return 'halted';
-    }
-
-    // Subcase A: "Easy Apply" -> AUTO-APPLY
-    if (applyInfo.type === 'easy_apply') {
-      if (reqExp === null && settings?.unlistedExpAction === 'save') {
-        log(`📋 Experience unlisted: Saving "${jobTitle}" for manual review as configured.`, 'info');
-        if (settings?.saveToLinkedInProfile !== false) {
-          triggerLinkedInNativeSave(scope);
-          await sleep(500);
+        if (isHalted || extRes?.status === 'halted') {
+          return 'halted';
         }
-        chrome.runtime.sendMessage({
-          action: 'SAVE_JOB',
-          job: { jobId, title: jobTitle, company, location, salary: salaryText, url: jobUrl, reason: 'Unlisted Experience (Manual Review)' }
-        }).catch(() => {});
-        card.style.outline = originalOutline;
-        return 'saved_unlisted_exp';
-      }
 
-      log(`🚀 "Easy Apply" found! Starting application for "${jobTitle}"...`, 'info');
-      triggerClick(applyInfo.element);
+        if (extRes.cookieClicked > 0) {
+          log(`🍪 Handled ${extRes.cookieClicked} cookie/overlay prompt(s) on external portal.`, 'info');
+        }
 
-      const result = await executeEasyApplyFlow(profile, settings, applyInfo.element);
-      if (result.reason === 'halted') {
-        card.style.outline = originalOutline;
-        return 'halted';
-      }
-      if (result.success) {
-        chrome.runtime.sendMessage({
-          action: 'JOB_APPLIED',
-          job: { jobId, title: jobTitle, company, location, salary: salaryText, url: jobUrl }
-        }).catch(() => {});
-      } else {
-        const failDetail = result.reason === 'unresolved_fields' ? 'Unresolved Questions' :
-                           result.reason === 'max_steps_exceeded' ? 'Multi-Step Limit' :
-                           result.reason === 'submission_error' ? 'LinkedIn Submit Error (Retry Later)' :
-                           (result.reason || 'Manual Review');
-        log(`⚠️ Could not auto-complete application for "${jobTitle}" (${failDetail}).`, 'warning');
-        log(`📋 Auto-saving to "Saved Jobs" for manual completion so opportunity is not lost!`, 'info');
+        if (extRes.status === 'expired') {
+          log(`⏭️ Skipped: "${jobTitle}" external posting is closed/expired (${extRes.reason}).`, 'info');
+          chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'unrecognized' } }).catch(() => {});
+          return 'skipped_external_expired';
+        }
+
+        if (extRes.status === 'blocked' || extRes.status === 'empty') {
+          log(`⚠️ External site blocked/unreadable (${extRes.reason}). Saving for manual review!`, 'warning');
+          if (settings?.saveToLinkedInProfile !== false) {
+            triggerLinkedInNativeSave(scope);
+            await sleep(500);
+          }
+          chrome.runtime.sendMessage({
+            action: 'SAVE_JOB',
+            job: {
+              jobId,
+              title: jobTitle,
+              company,
+              location,
+              salary: extRes.salaryText || salaryText,
+              url: extRes.finalUrl || applyInfo.url || jobUrl,
+              reason: `⚠️ External Blocked: ${extRes.reason || 'Manual Review'}`
+            }
+          }).catch(() => {});
+          return 'saved_external_blocked';
+        }
+
+        // Strict JD verification strictly from external page text
+        const extTitle = (extRes.title && !/^careers?$|^jobs?$|^job details$/i.test(extRes.title)) ? extRes.title : jobTitle;
+        const extFilter = evaluateFilterCriteria({
+          jobTitle: extTitle,
+          company,
+          location,
+          salaryText: extRes.salaryText || '',
+          descText: extRes.description || '',
+          badgeText: ''
+        }, settings, profile, { stage: 'external' });
+
+        if (!extFilter.passed) {
+          return extFilter.returnCode;
+        }
+
+        const saveReason = (extFilter.reqExp === null && settings?.unlistedExpAction === 'save')
+          ? 'Unlisted Experience (External Verified)'
+          : 'Criteria Matched (External Verified)';
+
+        log(`✅ External JD matched! Saving "${jobTitle}" at "${company}"...`, 'success');
         if (settings?.saveToLinkedInProfile !== false) {
           triggerLinkedInNativeSave(scope);
           await sleep(500);
@@ -1894,42 +1929,103 @@
             title: jobTitle,
             company,
             location,
-            salary: salaryText,
-            url: jobUrl,
-            reason: `⚠️ Incomplete: ${failDetail}`
+            salary: extRes.salaryText || salaryText,
+            url: extRes.finalUrl || applyInfo.url || jobUrl,
+            reason: saveReason
           }
         }).catch(() => {});
+        return 'saved_company_site';
       }
-      card.style.outline = originalOutline;
-      return result.success ? 'applied' : 'saved_incomplete';
-    }
 
-    // Subcase B: External "Apply" -> SAVE ONLY IF CRITERIA MATCHES (or skip if easyApplyOnly)
-    if (applyInfo.type === 'company_site') {
-      if (settings?.easyApplyOnly || settings?.dualStrategy === false) {
-        log(`⏭️ Skipped: "${jobTitle}" requires application on external company site (Easy Apply Only mode active).`, 'info');
-        chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'easy_apply' } }).catch(() => {});
-        card.style.outline = originalOutline;
-        return 'skipped_external';
+      // Stage 2 filter for Easy Apply (or fallback external without external inspection)
+      const liFilter = evaluateFilterCriteria({ jobTitle, company, location, salaryText, descText, badgeText }, settings, profile, { stage: 'post_linkedin' });
+      if (!liFilter.passed) {
+        return liFilter.returnCode;
       }
-      log(`📋 Criteria matched! Saving external company site job: "${jobTitle}" at "${company}".`, 'info');
-      if (settings?.saveToLinkedInProfile !== false) {
-        triggerLinkedInNativeSave(scope);
-        await sleep(500);
-      }
-      chrome.runtime.sendMessage({
-        action: 'SAVE_JOB',
-        job: { jobId, title: jobTitle, company, location, salary: salaryText, url: applyInfo.url || jobUrl, reason: 'Criteria Matched (Company Site)' }
-      }).catch(() => {});
-      card.style.outline = originalOutline;
-      return 'saved_company_site';
-    }
+      const reqExp = liFilter.reqExp;
 
-    // Subcase C: Unrecognized apply button
-    log(`⏭️ Skipped: No active apply button found for "${jobTitle}".`, 'info');
-    chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'unrecognized' } }).catch(() => {});
-    card.style.outline = originalOutline;
-    return 'skipped_unrecognized';
+      log(`🎯 Criteria matched for "${jobTitle}"! Checking apply type...`, 'success');
+
+      // Subcase A: "Easy Apply" -> AUTO-APPLY
+      if (applyInfo.type === 'easy_apply') {
+        if (reqExp === null && settings?.unlistedExpAction === 'save') {
+          log(`📋 Experience unlisted: Saving "${jobTitle}" for manual review as configured.`, 'info');
+          if (settings?.saveToLinkedInProfile !== false) {
+            triggerLinkedInNativeSave(scope);
+            await sleep(500);
+          }
+          chrome.runtime.sendMessage({
+            action: 'SAVE_JOB',
+            job: { jobId, title: jobTitle, company, location, salary: salaryText, url: jobUrl, reason: 'Unlisted Experience (Manual Review)' }
+          }).catch(() => {});
+          return 'saved_unlisted_exp';
+        }
+
+        log(`🚀 "Easy Apply" found! Starting application for "${jobTitle}"...`, 'info');
+        triggerClick(applyInfo.element);
+
+        const result = await executeEasyApplyFlow(profile, settings, applyInfo.element);
+        if (result.reason === 'halted') {
+          return 'halted';
+        }
+        if (result.success) {
+          chrome.runtime.sendMessage({
+            action: 'JOB_APPLIED',
+            job: { jobId, title: jobTitle, company, location, salary: salaryText, url: jobUrl }
+          }).catch(() => {});
+        } else {
+          const failDetail = result.reason === 'unresolved_fields' ? 'Unresolved Questions' :
+                             result.reason === 'max_steps_exceeded' ? 'Multi-Step Limit' :
+                             result.reason === 'submission_error' ? 'LinkedIn Submit Error (Retry Later)' :
+                             (result.reason || 'Manual Review');
+          log(`⚠️ Could not auto-complete application for "${jobTitle}" (${failDetail}).`, 'warning');
+          log(`📋 Auto-saving to "Saved Jobs" for manual completion so opportunity is not lost!`, 'info');
+          if (settings?.saveToLinkedInProfile !== false) {
+            triggerLinkedInNativeSave(scope);
+            await sleep(500);
+          }
+          chrome.runtime.sendMessage({
+            action: 'SAVE_JOB',
+            job: {
+              jobId,
+              title: jobTitle,
+              company,
+              location,
+              salary: salaryText,
+              url: jobUrl,
+              reason: `⚠️ Incomplete: ${failDetail}`
+            }
+          }).catch(() => {});
+        }
+        return result.success ? 'applied' : 'saved_incomplete';
+      }
+
+      // Subcase B2: External "Apply" (when Easy Apply Only OR external inspection disabled)
+      if (applyInfo.type === 'company_site') {
+        if (settings?.easyApplyOnly || settings?.dualStrategy === false) {
+          log(`⏭️ Skipped: "${jobTitle}" requires application on external company site (Easy Apply Only mode active).`, 'info');
+          chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'easy_apply' } }).catch(() => {});
+          return 'skipped_external';
+        }
+        log(`📋 Criteria matched! Saving external company site job: "${jobTitle}" at "${company}".`, 'info');
+        if (settings?.saveToLinkedInProfile !== false) {
+          triggerLinkedInNativeSave(scope);
+          await sleep(500);
+        }
+        chrome.runtime.sendMessage({
+          action: 'SAVE_JOB',
+          job: { jobId, title: jobTitle, company, location, salary: salaryText, url: applyInfo.url || jobUrl, reason: 'Criteria Matched (Company Site)' }
+        }).catch(() => {});
+        return 'saved_company_site';
+      }
+
+      // Subcase C: Unrecognized apply button
+      log(`⏭️ Skipped: No active apply button found for "${jobTitle}".`, 'info');
+      chrome.runtime.sendMessage({ action: 'UPDATE_STATS', delta: { skipped: 1, reason: 'unrecognized' } }).catch(() => {});
+      return 'skipped_unrecognized';
+    } finally {
+      card.style.outline = originalOutline;
+    }
   }
 
   async function waitForPageTransition(prevHref, prevFirstKey, maxWaitMs = 5000) {

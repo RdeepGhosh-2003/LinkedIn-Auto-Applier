@@ -99,6 +99,7 @@
     "dateFilter": "r86400",
     "sortBy": "DD",
     "dualStrategy": true,
+    "verifyExternalJD": true,
     "minMonthlySalary": 25000,
     "userYearsExp": 1,
     "unlistedExpAction": "apply",

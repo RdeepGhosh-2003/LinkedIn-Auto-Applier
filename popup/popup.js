@@ -29,6 +29,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const ruleDateFilter = document.getElementById('rule-date-filter');
   const ruleSortBy = document.getElementById('rule-sort-by');
   const ruleDualStrategy = document.getElementById('rule-dual-strategy');
+  const ruleVerifyExternal = document.getElementById('rule-verify-external');
   const ruleEasyApplyOnly = document.getElementById('rule-easy-apply-only');
   const ruleExp = document.getElementById('rule-exp');
   const ruleSalary = document.getElementById('rule-salary');
@@ -223,6 +224,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (s.dateFilter) ruleDateFilter.value = s.dateFilter;
     if (s.sortBy) ruleSortBy.value = s.sortBy;
     ruleDualStrategy.checked = s.dualStrategy !== false;
+    if (ruleVerifyExternal) ruleVerifyExternal.checked = s.verifyExternalJD !== false;
     if (ruleEasyApplyOnly) ruleEasyApplyOnly.checked = !!s.easyApplyOnly;
     if (ruleBlockedCompanies) ruleBlockedCompanies.value = s.blockedCompanies || '';
     ruleExp.value = s.userYearsExp !== undefined ? s.userYearsExp : 1;
@@ -369,6 +371,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       dateFilter: ruleDateFilter.value,
       sortBy: ruleSortBy.value,
       dualStrategy: ruleDualStrategy.checked,
+      verifyExternalJD: ruleVerifyExternal ? ruleVerifyExternal.checked : true,
       easyApplyOnly: !!ruleEasyApplyOnly?.checked,
       userYearsExp: readNumberSetting(ruleExp, 1, (v) => parseFloat(v)),
       minMonthlySalary: readNumberSetting(ruleSalary, 25000, (v) => parseInt(v, 10)),

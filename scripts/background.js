@@ -532,6 +532,270 @@ async function handleSessionCompleted(summary = {}) {
   chrome.runtime.sendMessage({ action: 'SESSION_STOPPED' }).catch(() => {});
 }
 
+let pendingExternalWatch = null;
+
+function sleepBg(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (!pendingExternalWatch) return;
+  const ageMs = Date.now() - pendingExternalWatch.armedAt;
+  if (ageMs > 5000) {
+    pendingExternalWatch = null;
+    return;
+  }
+  if (tab.openerTabId === pendingExternalWatch.openerTabId && !pendingExternalWatch.createdTabId) {
+    pendingExternalWatch.createdTabId = tab.id;
+  }
+});
+
+async function waitIfBgPaused() {
+  while (true) {
+    const data = await chrome.storage.local.get(['autoApplySession']);
+    const sess = data?.autoApplySession;
+    if (!sess || !sess.isRunning) return false;
+    if (!sess.isPaused) return true;
+    await sleepBg(400);
+  }
+}
+
+async function waitForTabComplete(tabId, maxWaitMs = 12000) {
+  const start = Date.now();
+  while (Date.now() - start < maxWaitMs) {
+    const active = await waitIfBgPaused();
+    if (!active) return null;
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab && tab.status === 'complete') {
+        return tab;
+      }
+    } catch (_) {
+      return null;
+    }
+    await sleepBg(350);
+  }
+  try {
+    return await chrome.tabs.get(tabId);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function runExternalInspectorMethod(tabId, methodName) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const url = (tab?.url || '').toLowerCase();
+    if (!url || url.startsWith('chrome://') || url.startsWith('chrome-error://') || url.startsWith('edge://') || url.startsWith('brave://')) {
+      return [];
+    }
+  } catch (_) {
+    return [];
+  }
+
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ['scripts/external-inspector.js']
+    });
+  } catch (_) {}
+
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: (fnName) => {
+        try {
+          return window.__LinkedInExtInspector?.[fnName]?.() || null;
+        } catch (e) {
+          return null;
+        }
+      },
+      args: [methodName]
+    });
+    return (results || []).map(r => ({ frameId: r.frameId, result: r.result })).filter(r => r.result);
+  } catch (_) {
+    return [];
+  }
+}
+
+function pickBestExternalSnapshot(frameEntries, tabUrl = '') {
+  const snaps = frameEntries.map(e => ({ frameId: e.frameId, ...e.result }));
+  if (snaps.length === 0) {
+    return { status: 'empty', reason: 'Could not read external page DOM', finalUrl: tabUrl };
+  }
+
+  const mainSnap = snaps.find(s => s.frameId === 0) || snaps[0];
+  const richContentSnap = snaps
+    .filter(s => s.gateStatus === 'ok' && (s.description || '').trim().length >= 180)
+    .sort((a, b) => (b.description || '').length - (a.description || '').length)[0];
+
+  if (richContentSnap) {
+    const validTitle = (mainSnap?.title && !/^careers?$|^jobs?$|^loading/i.test(mainSnap.title))
+      ? mainSnap.title
+      : (richContentSnap.title || '');
+    return {
+      status: 'ok',
+      finalUrl: tabUrl || mainSnap?.href || richContentSnap.href || '',
+      title: validTitle,
+      description: richContentSnap.description,
+      salaryText: richContentSnap.salaryText || mainSnap?.salaryText || ''
+    };
+  }
+
+  const blockedSnap = snaps.find(s => s.gateStatus === 'blocked');
+  if (blockedSnap) {
+    return {
+      status: 'blocked',
+      reason: blockedSnap.gateReason || 'CAPTCHA or login wall detected',
+      finalUrl: tabUrl || mainSnap?.href || ''
+    };
+  }
+
+  const expiredSnap = snaps.find(s => s.gateStatus === 'expired');
+  if (expiredSnap) {
+    return {
+      status: 'expired',
+      reason: expiredSnap.gateReason || 'External job posting expired or closed',
+      finalUrl: tabUrl || mainSnap?.href || ''
+    };
+  }
+
+  const longestSnap = snaps.sort((a, b) => (b.description || '').length - (a.description || '').length)[0];
+  if (!longestSnap || (longestSnap.description || '').trim().length < 60) {
+    return {
+      status: 'empty',
+      reason: 'External page loaded with insufficient job description text',
+      finalUrl: tabUrl || mainSnap?.href || ''
+    };
+  }
+
+  return {
+    status: 'ok',
+    finalUrl: tabUrl || mainSnap?.href || longestSnap.href || '',
+    title: mainSnap?.title || longestSnap.title || '',
+    description: longestSnap.description,
+    salaryText: longestSnap.salaryText || ''
+  };
+}
+
+async function handleInspectExternalJob(payload = {}, senderTab = null) {
+  const data = await chrome.storage.local.get(['autoApplySession']);
+  const session = data?.autoApplySession;
+  if (!session || !session.isRunning) {
+    return { status: 'halted' };
+  }
+
+  const linkedInTabId = senderTab?.id || session.tabId;
+  let extTabId = null;
+
+  try {
+    if (payload.hasExternalUrl && payload.targetUrl) {
+      pendingExternalWatch = null;
+      const created = await chrome.tabs.create({ url: payload.targetUrl, active: true });
+      extTabId = created?.id || null;
+    } else {
+      const startWatch = Date.now();
+      while (Date.now() - startWatch < 3000) {
+        if (pendingExternalWatch && pendingExternalWatch.createdTabId) {
+          extTabId = pendingExternalWatch.createdTabId;
+          break;
+        }
+        await sleepBg(150);
+      }
+      pendingExternalWatch = null;
+      if (!extTabId) {
+        return {
+          status: 'blocked',
+          reason: 'External Apply button did not open a tab (popup blocked or complex flow)',
+          finalUrl: payload.fallbackUrl || ''
+        };
+      }
+    }
+
+    if (!extTabId) {
+      return { status: 'blocked', reason: 'Could not open external job tab', finalUrl: payload.targetUrl || '' };
+    }
+
+    let tabInfo = await waitForTabComplete(extTabId, 13000);
+    if (!tabInfo) return { status: 'halted' };
+
+    // Handle LinkedIn /safety/go/ interstitial redirect if present
+    if ((tabInfo.url || '').includes('linkedin.com/safety/go')) {
+      const safetyResults = await runExternalInspectorMethod(extTabId, 'handleSafetyRedirect');
+      const redir = safetyResults.find(r => r.result?.isSafetyPage && r.result?.redirectUrl)?.result?.redirectUrl;
+      if (redir) {
+        await chrome.tabs.update(extTabId, { url: redir });
+        tabInfo = await waitForTabComplete(extTabId, 12000);
+      } else {
+        await sleepBg(1500);
+        tabInfo = await waitForTabComplete(extTabId, 10000);
+      }
+      if (!tabInfo) return { status: 'halted' };
+    }
+
+    const currentUrl = (tabInfo.url || '').toLowerCase();
+    if (currentUrl.startsWith('chrome-error://') || currentUrl.endsWith('.pdf')) {
+      return { status: 'blocked', reason: 'External link is unreadable (network error or PDF)', finalUrl: tabInfo.url || '' };
+    }
+
+    // Settle delay for JS/SPA portals (Workday, Greenhouse, Lever, iCIMS, etc.)
+    await sleepBg(1300);
+    if (!(await waitIfBgPaused())) return { status: 'halted' };
+
+    // Pass 1 & Pass 2 Cookie Consent / Overlay Dismissal
+    let cookieClickedTotal = 0;
+    const c1 = await runExternalInspectorMethod(extTabId, 'acceptCookiesAndPopups');
+    const c1Clicks = c1.reduce((acc, r) => acc + (r.result?.clickedCount || 0), 0);
+    cookieClickedTotal += c1Clicks;
+    if (c1Clicks > 0) {
+      await sleepBg(900);
+      const c2 = await runExternalInspectorMethod(extTabId, 'acceptCookiesAndPopups');
+      const c2Clicks = c2.reduce((acc, r) => acc + (r.result?.clickedCount || 0), 0);
+      cookieClickedTotal += c2Clicks;
+      if (c2Clicks > 0) await sleepBg(600);
+    }
+
+    if (!(await waitIfBgPaused())) return { status: 'halted' };
+
+    // Early gate check (never bypass CAPTCHA/Cloudflare/login walls)
+    const preSnapEntries = await runExternalInspectorMethod(extTabId, 'extractExternalJobSnapshot');
+    const preMerged = pickBestExternalSnapshot(preSnapEntries, tabInfo.url);
+    if (preMerged.status === 'blocked' || preMerged.status === 'expired') {
+      return { ...preMerged, cookieClicked: cookieClickedTotal };
+    }
+
+    // Expand collapsed JD sections
+    const expRes = await runExternalInspectorMethod(extTabId, 'expandDescriptions');
+    if (expRes.some(r => (r.result?.expandedCount || 0) > 0)) {
+      await sleepBg(650);
+    }
+
+    // Poll up to 3 attempts if SPA JD is still hydrating
+    let finalResult = preMerged;
+    for (let poll = 0; poll < 3; poll++) {
+      if (!(await waitIfBgPaused())) return { status: 'halted' };
+      try { tabInfo = await chrome.tabs.get(extTabId); } catch (_) { break; }
+      const snapEntries = await runExternalInspectorMethod(extTabId, 'extractExternalJobSnapshot');
+      finalResult = pickBestExternalSnapshot(snapEntries, tabInfo?.url || '');
+      if (finalResult.status === 'blocked' || finalResult.status === 'expired') break;
+      if (finalResult.status === 'ok' && (finalResult.description || '').length >= 200) break;
+      await sleepBg(1100);
+    }
+
+    return { ...finalResult, cookieClicked: cookieClickedTotal };
+  } catch (err) {
+    return { status: 'blocked', reason: `External inspection error: ${err.message}`, finalUrl: payload.targetUrl || '' };
+  } finally {
+    pendingExternalWatch = null;
+    if (extTabId) {
+      try { await chrome.tabs.remove(extTabId); } catch (_) {}
+    }
+    if (linkedInTabId) {
+      try { await chrome.tabs.update(linkedInTabId, { active: true }); } catch (_) {}
+    }
+  }
+}
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'START_AUTO_APPLY') {
     handleStartAutoApply(request.settings)
@@ -674,6 +938,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       }
       sendResponse({ status: 'redirecting' });
     });
+    return true;
+  }
+
+  if (request.action === 'ARM_EXTERNAL_TAB_WATCH') {
+    const openerId = sender.tab?.id;
+    if (openerId) {
+      pendingExternalWatch = { openerTabId: openerId, createdTabId: null, armedAt: Date.now() };
+    }
+    sendResponse({ armed: Boolean(openerId) });
+    return true;
+  }
+
+  if (request.action === 'INSPECT_EXTERNAL_JOB') {
+    handleInspectExternalJob(request.payload || request, sender.tab)
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ status: 'blocked', reason: err.message }));
     return true;
   }
 
